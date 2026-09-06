@@ -40,7 +40,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .abyss_plan import AbyssLedger, Candidate, event_score, pick_code, pick_room, ticket_decision
+from .abyss_plan import (AbyssLedger, CONFLICT_PAIRS, Candidate, event_score,
+                         pick_code, pick_room, ticket_decision)
 from .abyss_ui import _walk_path
 from .config import TASKS_DIR
 from .flow import match_anchor
@@ -178,7 +179,7 @@ def resolve_room(device, room: Candidate, led: AbyssLedger, brain, log=print) ->
     elif room.type == "treasure":
         _open_treasure(device, led, brain, log)
     elif room.type == "shop":
-        _close_shop(device, log)
+        _resolve_shop(device, led, brain, log)
     time.sleep(PACING)
     led.floor += 1
 
@@ -994,6 +995,159 @@ def _resolve_event(device, led: AbyssLedger, brain, log=print) -> None:
         if not _event_overlay_present(tree):
             return
         one_round(tree)
+
+
+SHOP_CODE_PLACEHOLDER = "アビスコード名アビス①"   # 非代码格 AbyssCode 模板的默认名
+
+
+def _collect_shop_offers(tree) -> tuple[list[dict], int]:
+    """商店弹窗各格 → (offers, coins)。结构（2026-09-06 勘探 dump 实锤）：
+    Popup_NetherShop(Clone)/Anim/Contnet/Right/Box/List_NetherShop{ (N)}/Button_Price
+    ——名称在 Item/TextName，价格在 RootUI/Parts/Text（纯数字 Text），售罄=SoldOut
+    节点 active；AbyssCode 模板子树的 AbyssCodeName 文本非占位符即代码商品（非代码
+    格挂的是模板默认值）。币余额在 ButtonSet/InfomationBar/NetherCoinHeader。
+    offer: {name, price, sold, screen, btn, color}。币余额只认商店弹窗自己的
+    NetherCoinHeader——地图层还有一个同名旧值头部，全树搜会读错（实测 80 读成 130）。"""
+    offers, coins = [], None
+    popup = next((n for n in _walk_all(tree)
+                  if n.get("name") == "Popup_NetherShop(Clone)"), None)
+    if popup is None:
+        return offers, 0
+    for n in _walk_node(popup):
+        if n.get("name") == "NetherCoinHeader":
+            for x in _walk_node(n):
+                if x.get("name") == "Coin":
+                    for v in _walk_node(x):
+                        if v.get("name") == "Value" and v.get("text"):
+                            m = re.search(r"(\d+)", str(v["text"]).replace(",", ""))
+                            if m:
+                                coins = int(m.group(1))
+    for lst in _walk_node(popup):
+        if not lst.get("name", "").startswith("List_NetherShop"):
+            continue
+        name = btn = screen = None
+        price = 0
+        sold = False
+        code_names = []
+        for x in _walk_node(lst):
+            nm = x.get("name")
+            if nm == "TextName" and x.get("text") and name is None:
+                name = x["text"]
+            elif nm == "Button_Price" and x.get("button"):
+                btn = x["button"]["path"]
+                screen = x.get("screen")
+            elif nm == "Text" and str(x.get("text") or "").replace(",", "").isdigit():
+                price = int(str(x["text"]).replace(",", ""))
+            elif nm == "SoldOut" and x.get("active"):
+                sold = True
+            elif nm == "AbyssCodeName":
+                for t in _walk_node(x):
+                    if t.get("text") and t["text"] != SHOP_CODE_PLACEHOLDER:
+                        code_names.append(t["text"])
+        if btn is None:
+            continue
+        color = None
+        for cn in code_names:
+            if name is None or cn == name:
+                color = CODE_COLORS.get(cn)
+                break
+        offers.append({"name": name or (code_names[0] if code_names else "?"),
+                       "price": price, "sold": sold, "screen": screen,
+                       "btn": btn, "color": color})
+    return offers, coins or 0
+
+
+def _shop_confirm_btn(tree) -> str | None:
+    """购买确认弹窗 Popup_Confirm_NetherShop 的購入按钮路径（在场才返回）。"""
+    for n in _walk_all(tree):
+        b = n.get("button")
+        if b and b["path"].endswith("Popup_Confirm_NetherShop(Clone)/Box/Contents/"
+                                    "Popup_ButtonSet2/Button_Confirm"):
+            return b["path"]
+    return None
+
+
+def _shop_reward_close(tree) -> str | None:
+    """买码获得页 Popup_FullScreen_AbyssCodeReceived 的关闭按钮路径（在场才返回）。"""
+    for n in _walk_all(tree):
+        b = n.get("button")
+        if b and "Popup_FullScreen_AbyssCodeReceived" in b["path"] \
+                and b["path"].endswith("FullScreenCloseButton"):
+            return b["path"]
+    return None
+
+
+def _shop_buy_one(device, offer: dict, log=print) -> None:
+    """点价格按钮 → 確認弹窗購入 → 获得页关掉，回到商店格列表。"""
+    device.click_by_path(offer["btn"])
+    confirm = None
+    for _ in range(20):
+        time.sleep(0.5)
+        confirm = _shop_confirm_btn(device.ui_tree(max_nodes=12000))
+        if confirm:
+            break
+    if confirm is None:
+        raise RuntimeError("商店購入確認弹窗未挂出")
+    device.click_by_path(confirm)
+    close = None
+    for _ in range(30):
+        time.sleep(0.5)
+        close = _shop_reward_close(device.ui_tree(max_nodes=12000))
+        if close:
+            break
+    if close:
+        device.click_by_path(close)
+    else:   # 获得页没等到关闭按钮——確認して次へ 射线兜底
+        _click_text_center(device, device.ui_tree(max_nodes=12000),
+                           "確認して次へ", log=log)
+    time.sleep(1.5)
+    device.wait_settled(device.screenshot())
+
+
+def _resolve_shop(device, led: AbyssLedger, brain, log=print) -> None:
+    """商店：刷出配额缺口色系的代码且买得起 → 主动买（用户 2026-09-06 指示），
+    全部下手后按 X 走人。缺口判定复用 pick_code 规则：deficit>0 且不与正攒的对色
+    互减；未知色保守不买（宁可漏买不花冤枉钱）；持码满 carry_cap 不买。"""
+    offers, coins = _collect_shop_offers(device.ui_tree(max_nodes=30000))
+    if coins:
+        led.coins = coins
+    unknown = [o for o in offers if o["color"] is None and not o["sold"]
+               and o["name"] not in ("?",)]
+    # 模板定色 → LLM 视觉兜底（同拿码弹窗管线，定色入册下次零成本）
+    if brain is not None and unknown:
+        _classify_codes_vision(device, unknown, brain, log=log)
+        offers, coins = _collect_shop_offers(device.ui_tree(max_nodes=30000))
+        if coins:
+            led.coins = coins
+    while True:
+        cands = []
+        for o in offers:
+            if o["sold"] or o["color"] is None or o["price"] <= 0:
+                continue
+            if led.deficit(o["color"]) <= 0 or led.total_codes() >= led.carry_cap:
+                continue
+            pair = CONFLICT_PAIRS[o["color"]]
+            if led.buffs.get(pair, 0) > 0 and led.deficit(pair) > 0:
+                continue
+            if o["price"] > led.coins:
+                continue
+            cands.append(o)
+        if not cands:
+            log(f"  商店: 无可买代码（币 {led.coins}，货架 "
+                f"{[(o['name'], o['color'], o['price'], '售罄' if o['sold'] else '') for o in offers]}）")
+            break
+        cands.sort(key=lambda o: (-led.deficit(o["color"]), o["price"]))
+        pick = cands[0]
+        log(f"  商店: 买 {pick['name']}（{pick['color']}，{pick['price']}币，"
+            f"缺口 {led.deficit(pick['color'])}）")
+        _shop_buy_one(device, pick, log=log)
+        led.buffs[pick["color"]] = led.buffs.get(pick["color"], 0) + 1
+        led.coins = max(0, led.coins - pick["price"])
+        pick["sold"] = True   # 本轮循环内防重买；下轮重新读树刷新
+        offers, coins2 = _collect_shop_offers(device.ui_tree(max_nodes=30000))
+        if coins2:
+            led.coins = coins2
+    _close_overlay(device, log=log)
 
 
 def _close_shop(device, log=print) -> None:
