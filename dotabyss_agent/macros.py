@@ -205,6 +205,92 @@ def wait_transition_done(device, timeout: float = 15.0, poll: float = 0.25,
     return False
 
 
+# ---- 日常导航（2026-09-06 全页实测路径） ---------------------------------
+#
+# 全局 Footer/Header 挂在 Engine canvas，任何场景都在；子页入口是各场景
+# UICanvas 里的 koma 按钮。领取类弹窗一律挂 Front/PopupService。
+
+FOOTER_HOME = "/Engine/View/Canvas/Front/GlobalMenu/RootUI/Footer/BgS1/Button_Home"
+FOOTER_CHEST = "/Engine/View/Canvas/Front/GlobalMenu/RootUI/Footer/BgL1/Button_RewardsBox"
+FOOTER_QUEST = "/Engine/View/Canvas/Front/GlobalMenu/RootUI/Footer/BgS2/Button_QuestSelect"
+HEADER_BACK = ("/Engine/View/Canvas/Front/GlobalMenu/RootUI/HeaderRoot/"
+               "SubHeader/Default/Button_Back")
+QUEST_KOMA_DISASTER = ("/QuestSelect/UICanvas/RootUI/UIGroup/Scene_QuestTop/"
+                       "ButtonGroup/Button_Disaster/Button_Koma/Button")
+QUEST_KOMA_REINF = ("/QuestSelect/UICanvas/RootUI/UIGroup/Scene_QuestTop/"
+                    "ButtonGroup/Button_Reinforcement")
+# 勢力任務 koma 的星期页签：周日页签与周六共用 SatSun 按钮
+WEEKDAY_TABS = {
+    0: ("00_Sun", "Button_00_SatSun"),
+    1: ("01_Mon", "Button_01_Mon"),
+    2: ("02_Tue", "Button_02_Tue"),
+    3: ("03_Wed", "Button_03_Wed"),
+    4: ("04_Thu", "Button_04_Thu"),
+    5: ("05_Fri", "Button_05_Fri"),
+    6: ("06_Sat", "Button_06_Sat"),
+}
+
+MISSION_BULK = "/Home/UICanvas/RootUI/Mission/Right/Anim/Button_BulkReceive"
+MISSION_OPEN = "/Home/UICanvas/RootUI/Home/ButtonGroup/Button_Mission"
+PRESENT_OPEN = "/Home/UICanvas/RootUI/Home/ButtonGroup/Button_PresentBox"
+PRESENT_BULK = ("/Engine/View/Canvas/Front/PopupService/NormalRoot/"
+                "Popup_PresentBox(Clone)/Box/Contents/Popup_ButtonSet2/Button_Confirm")
+PRESENT_CLOSE = ("/Engine/View/Canvas/Front/PopupService/NormalRoot/"
+                 "Popup_PresentBox(Clone)/Box/Popup_Close")
+
+
+def front_popup_buttons(device) -> list[dict]:
+    """Front/PopupService 下的弹窗按钮（领取确认/礼物盒/任务浮层结果弹窗）。"""
+    return [b for b in collect_buttons(device.ui_tree(max_nodes=30000), canvas="Front")
+            if "/PopupService/" in b["path"]]
+
+
+def close_front_popup(device, timeout: float = 10.0) -> bool:
+    """关掉 Front 上的一个领取类弹窗（OK/閉じる/X），True=关掉过一个。
+
+    只动纯通知类按钮；消费红线（消費/購入 → キャンセル）交给调用方红线检查。
+    """
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        btns = front_popup_buttons(device)
+        b = (find_btn(btns, name_suffix="Popup_ButtonSet/Button_Confirm")
+             or find_btn(btns, name_suffix="FullScreenCloseButton")
+             or find_btn(btns, name_suffix="Popup_Close")
+             or find_btn(btns, text="閉じる"))
+        if b and b["interactable"]:
+            return click_path(device, b["path"])
+        time.sleep(0.8)
+    return False
+
+
+def goto_quest_top(device) -> bool:
+    """从 Home/QuestSelect 导航到冒险页（QuestSelect）。"""
+    for _ in range(2):
+        sc = scene(device)
+        if sc == "QuestSelect":
+            return True
+        if sc == "Home" and click_path(device, FOOTER_QUEST):
+            if scene(device) == "QuestSelect":
+                return True
+        time.sleep(1.0)
+    return scene(device) == "QuestSelect"
+
+
+def back_home(device, tries: int = 3) -> bool:
+    """从任意子页回主页：先关 Front 残留弹窗，再点 Footer 主页按钮。"""
+    for i in range(tries):
+        if scene(device) == "Home":
+            if not front_popup_buttons(device):
+                return True
+            close_front_popup(device)
+            continue
+        click_path(device, HEADER_BACK)
+        if not click_path(device, FOOTER_HOME) and i == tries - 1:
+            return False
+        time.sleep(1.5)
+    return scene(device) == "Home" and not front_popup_buttons(device)
+
+
 def popup_cancel_consume(tree) -> str | None:
     """消费红线：发现 消費/回復/購入 确认弹窗 → 返回其キャンセル按钮路径。
 

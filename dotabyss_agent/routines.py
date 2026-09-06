@@ -9,12 +9,14 @@ partial = 中途卡住/可疑，剩余情况已写入 detail，由 LLM 兜底决
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 
-from .daily_routines import claim_idle_reward
+from .daily_routines import claim_gifts, claim_idle_reward, claim_missions
 from .execution import ExecutionResult, ExecutionStatus, Routine
 from .macros import (
-    TransitionTimeout, battle_and_return, click_path, collect_buttons,
-    collect_texts, find_btn, popup_cancel_consume, scene, walk,
+    TransitionTimeout, QUEST_KOMA_DISASTER, QUEST_KOMA_REINF, WEEKDAY_TABS,
+    back_home, battle_and_return, click_path, collect_buttons, collect_texts,
+    find_btn, goto_quest_top, popup_cancel_consume, scene, settle_step, walk,
 )
 from .sweep_dsl import generic_sweep, load_saved_routines, save_program
 
@@ -39,6 +41,7 @@ class SweepSession:
     started: float = field(default_factory=time.time)
     cleared: int = 0
     suspect: int = 0
+    failed: set = field(default_factory=set)
 
     def checkpoint(self, stop_event=None) -> dict | None:
         if _check_stop(stop_event):
@@ -166,11 +169,16 @@ def forces_sweep(device, log=print, stop_event=None, frame_cb=None,
         halted = session.checkpoint(stop_event)
         if halted:
             return halted
-        cards = [c for c in _forces_cards(device)
-                 if c["open"] and c["btn"] and c["remaining"] > 0]
+        all_open = [c for c in _forces_cards(device)
+                    if c["open"] and c["btn"] and c["remaining"] > 0]
+        cards = [c for c in all_open if c["country"] not in session.failed]
         if not cards:
-            left = [(c["country"], c["remaining"]) for c in _forces_cards(device) if c["open"]]
-            return session.done("开放关卡全部打完 " + (str(left) if left else ""))
+            skipped = [(c["country"], c["remaining"]) for c in all_open
+                       if c["country"] in session.failed]
+            note = f"；打不过已跳过: {skipped}" if skipped else ""
+            left = [(c["country"], c["remaining"]) for c in all_open
+                    if c["country"] not in session.failed]
+            return session.done("开放关卡全部打完 " + (str(left) if left else "") + note)
         card = cards[0]
         log(f"[forces] {card['country']} {card['title']} 剩余 {card['remaining']}")
         if not click_path(device, card["btn"]):
@@ -206,13 +214,11 @@ def forces_sweep(device, log=print, stop_event=None, frame_cb=None,
                 session.suspect = 0
                 log(f"[forces] ✓ {card['country']} 剩余 {card['remaining']}→{after['remaining']}（延迟刷新）")
                 continue
-            failed = session.mark_suspect(
-                f"{card['country']} 连续计数未递减，请 LLM 检查"
-            )
-            log(f"[forces] ? {card['country']} 计数未递减（suspect {session.suspect}）"
-                "——可能败北或界面延迟")
-            if failed:
-                return failed
+            # 败北不消耗次数：拉黑该国家换下一个，避免打不过死循环
+            session.failed.add(card["country"])
+            session.suspect = 0
+            log(f"[forces] ✗ {card['country']} 计数未递减（大概率打不过），"
+                f"本局跳过该国家（已跳过 {len(session.failed)} 个）")
 
 
 # ---- 迎击战 ---------------------------------------------------------------
@@ -404,6 +410,159 @@ def expedition_sweep(device, log=print, stop_event=None, frame_cb=None,
         time.sleep(1.5)
 
 
+# ---- 带导航的每日 wrapper（2026-09-06 程序化改造） -------------------------
+#
+# 之前的契约是"LLM 先把画面带到入口页"，现在导航也固化进程序：
+# 主页/冒险页 → 冒险(QuestSelect) → 子页 → sweep → 回主页。
+# 导航失败才返回 wrong_scene 交 LLM 兜底。
+
+
+def _enter_quest_page(device, koma_path: str, expect_scene: str, log) -> bool:
+    """冒险页 → 点子页 koma → 确认到达目标场景（已在目标页则直接用）。"""
+    if scene(device) == expect_scene:
+        return True
+    if not goto_quest_top(device):
+        return False
+    if not click_path(device, koma_path):
+        return False
+    time.sleep(1.5)
+    return scene(device) == expect_scene
+
+
+def _active_reinf_tab(device) -> tuple[str, str] | None:
+    """勢力任務 koma 上今天生效的星期页签。
+
+    周六/周日共用 00_Sun/Button_00_SatSun（实测 2026-09-06 周六时 06_Sat 子树
+    是 inactive 的），所以不能纯按日历映射，必须选 eff-active 的那个页签。
+    """
+    tree = device.ui_tree(max_nodes=30000)
+    for cv in tree.get("canvases", []):
+        if cv.get("name") != "UICanvas":
+            continue
+        for n, a in walk(cv):
+            if not a or str(n.get("name", "")) != "Button_Reinforcement":
+                continue
+            for m, ma in walk(n):
+                if not ma:
+                    continue
+                for folder, btn in WEEKDAY_TABS.values():
+                    if str(m.get("name", "")) == btn:
+                        return folder, btn
+    return None
+
+
+def forces_daily(device, log=print, stop_event=None, frame_cb=None,
+                 timeout: float = 1200.0) -> dict:
+    """势力任务全天程序化：主页→冒险→今日页签→连打→回主页。
+
+    哪些关卡开放由 _forces_cards 读 UI 树的 Open 节点判定，无需视觉。
+    """
+    day = datetime.now().weekday()
+    tab = _active_reinf_tab(device) or WEEKDAY_TABS[day]
+    folder, btn = tab
+    if not _enter_quest_page(device, f"{QUEST_KOMA_REINF}/{folder}/{btn}/Button",
+                             "UnionRequest", log):
+        return _routine_result(
+            ExecutionStatus.WRONG_SCENE, 0,
+            f"无法从当前画面导航到势力任务列表（星期页签 {folder}），请 LLM 接管",
+        )
+    log(f"[forces-daily] 已到 UnionRequest（今日页签 {folder}/{btn}）")
+    result = forces_sweep(device, log=log, stop_event=stop_event, frame_cb=frame_cb,
+                          timeout=timeout)
+    if result.get("status") == "done":
+        back_home(device)
+        result["detail"] += "；已回主页"
+    return result
+
+
+def _disaster_fight_one(device, log) -> bool:
+    """打一个 boss：详情弹窗出撃 → 決定 → 战斗宏。"""
+    p = _popup_btn_wait(
+        device, "Popup_QuestDetail_Disaster(Clone)/Box/Contents/Popup_ButtonSet3/Button_Confirm")
+    if not p:
+        return False
+    click_path(device, p)   # 出撃
+    p2 = _popup_btn_wait(
+        device, "Popup_Confirm_NoteButton2(Clone)/Box/Contents/Popup_ButtonSet2/Button_Confirm", 8)
+    if p2:
+        click_path(device, p2)  # 決定（「…に出撃します」）
+    return True   # 战斗宏由调用方统一跑
+
+
+def _disaster_skip_one(device, log) -> bool:
+    """跳过一个 boss：详情弹窗スキップ → 跳过确认 → 排空结果弹窗。"""
+    p = _popup_btn_wait(
+        device, "Popup_QuestDetail_Disaster(Clone)/Box/Contents/Popup_ButtonSet3/Button_Skip")
+    if not p:
+        return False
+    click_path(device, p)
+    p2 = _popup_btn_wait(
+        device, "Popup_Confirm_SkipSimple(Clone)/Box/Contents/Popup_ButtonSet2/Button_Confirm", 8)
+    if p2:
+        click_path(device, p2)
+    # 结果通知排空（弹窗/结算按钮）
+    for _ in range(6):
+        tree = device.ui_tree(max_nodes=30000)
+        act = settle_step(tree)
+        if not act:
+            break
+        click_path(device, act)
+        time.sleep(1.2)
+    return True
+
+
+def disaster_skip_all(device, log=print, stop_event=None, frame_cb=None,
+                      timeout: float = 900.0) -> dict:
+    """迎击战全天程序化：主页→冒险→迎撃戦→打第 1 个→スキップ剩下 2 个→回主页。
+
+    取代旧的 disaster_skip_sweep（旧编排 max_targets=1，第三个 boss 漏处理）。
+    """
+    if not _enter_quest_page(device, QUEST_KOMA_DISASTER, "DisasterTop", log):
+        return _routine_result(
+            ExecutionStatus.WRONG_SCENE, 0, "无法从当前画面导航到迎击战页，请 LLM 接管",
+        )
+    session = SweepSession(timeout)
+    while True:
+        halted = session.checkpoint(stop_event)
+        if halted:
+            return halted
+        bosses = [b for b in _disaster_bosses(device) if not b["done"] and "/Sp" not in b["btn"]]
+        if not bosses:
+            back_home(device)
+            return session.done(f"迎击战全部处理完（打 1 + スキップ {max(session.cleared - 1, 0)}）；已回主页")
+        boss = bosses[0]
+        mode = "出撃" if session.cleared == 0 else "スキップ"
+        log(f"[disaster] {mode} {boss['btn'].split('/Area')[-1].split('/')[0]}（{boss['label'][:30]}）")
+        if not click_path(device, boss["btn"]):
+            return session.partial("点 boss 失败")
+        ok = _disaster_fight_one(device, log) if session.cleared == 0 \
+            else _disaster_skip_one(device, log)
+        if not ok:
+            failed = session.mark_suspect(f"{mode} 弹窗未出现或未生效")
+            if failed:
+                return failed
+            time.sleep(2.0)
+            continue
+        if session.cleared == 0 and not battle_and_return(
+                device, "DisasterTop", log=log, timeout=240, frame_cb=frame_cb):
+            return session.partial("战斗/结算超时未回迎击战页")
+        session.mark_cleared()
+        after = _disaster_bosses(device)
+        this = next((b for b in after if b["btn"] == boss["btn"]), None)
+        if not (this and this["done"]):
+            time.sleep(2.0)   # 结算数据刷新延迟，重读一次再定责
+            after = _disaster_bosses(device)
+            this = next((b for b in after if b["btn"] == boss["btn"]), None)
+        if this and this["done"]:
+            session.suspect = 0
+            log(f"[disaster] ✓ {mode} 完成（进度 {session.cleared}/3）")
+        else:
+            failed = session.mark_suspect("boss 连续未判定为已讨伐（可能打不过），交还 LLM")
+            log(f"[disaster] ? boss 状态未变（suspect {session.suspect}）——可能败北")
+            if failed:
+                return failed
+
+
 # ---- 注册表（统一签名 + LLM 编排的已存 routine） ---------------------------
 #
 # 统一调用契约：fn(device, params, *, log, stop_event, frame_cb)。
@@ -420,8 +579,12 @@ def _adapt(fn) -> Routine:
 
 _BUILTIN_ROUTINES: dict[str, Routine] = {
     "claim_idle_reward": _adapt(claim_idle_reward),
+    "claim_gifts": _adapt(claim_gifts),
+    "claim_missions": _adapt(claim_missions),
     "forces_sweep": _adapt(forces_sweep),
+    "forces_daily": _adapt(forces_daily),
     "disaster_sweep": _adapt(disaster_sweep),
+    "disaster_skip_all": _adapt(disaster_skip_all),
     "expedition_sweep": _adapt(expedition_sweep),
     "generic_sweep": generic_sweep,
 }

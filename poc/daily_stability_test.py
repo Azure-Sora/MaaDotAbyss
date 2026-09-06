@@ -11,7 +11,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from dotabyss_agent import agent, flowgen, runner
-from dotabyss_agent.daily_routines import claim_idle_reward
+from dotabyss_agent.daily_routines import claim_gifts, claim_idle_reward, claim_missions
 from dotabyss_agent.macros import TransitionTimeout, click_path, wait_transition_done
 
 
@@ -107,7 +107,9 @@ class IdleDevice:
 
     def click_by_path(self, path):
         self.clicked.append(path)
-        if self.state == "disassemble":
+        if self.state == "home" and path.endswith("Button_RewardsBox"):
+            self.state = "result"
+        elif self.state == "disassemble":
             self.state = "close"
         elif self.state == "close":
             self.state = "home"
@@ -120,6 +122,112 @@ class IdleDevice:
     def diff_ratio(a, b):
         d = np.abs(a.astype(np.int16) - b.astype(np.int16)).max(axis=2)
         return float((d > 12).mean())
+
+
+class GiftDevice:
+    """claim_gifts 的状态机：红点→开盒→一括→OK→关盒回主页。"""
+
+    def __init__(self, has_gift=True):
+        anchor = cv2.imread("tasks/flows/anchors/common/home_btn.png")
+        self.frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        h, w = anchor.shape[:2]
+        self.frame[80:80 + h, 80:80 + w] = anchor
+        self.has_gift = has_gift
+        self.state = "home"
+        self.clicked = []
+
+    def screenshot(self):
+        return self.frame.copy()
+
+    def ui_tree(self, canvas=None, max_nodes=30000):
+        if canvas == "Transition":
+            return {"scene": "Home", "canvases": [{"name": "Transition", "children": []}]}
+        btns = []
+        if self.state == "home":
+            btns.append({"name": "Button_PresentBox", "text": "5" if self.has_gift else "",
+                         "button": {"path": "/Home/UICanvas/RootUI/Home/ButtonGroup/Button_PresentBox",
+                                    "interactable": True}})
+        elif self.state == "box":
+            btns.append({"name": "Button_Confirm", "text": "一括受け取り",
+                         "button": {"path": "Front/PopupService/Popup_PresentBox(Clone)/"
+                                            "Box/Contents/Popup_ButtonSet2/Button_Confirm",
+                                    "interactable": True}})
+        elif self.state == "received":
+            btns.append({"name": "Button_Confirm", "text": "OK",
+                         "button": {"path": "Front/PopupService/Popup_Confirm_Received(Clone)/"
+                                            "Box/Contents/Popup_ButtonSet/Button_Confirm",
+                                    "interactable": True}})
+        return {"scene": "Home", "canvases": [{"name": "Front", "children": btns}]}
+
+    def click_by_path(self, path):
+        self.clicked.append(path)
+        if self.state == "home":
+            self.state = "box"
+        elif self.state == "box":
+            self.state = "received"
+        else:
+            self.state = "home"
+        return path
+
+    def wait_settled(self, _ref, **_kwargs):
+        return self.screenshot()
+
+    @staticmethod
+    def diff_ratio(a, b):
+        return 0.0
+
+
+class MissionDevice:
+    """claim_missions：开浮层→一括→OK(升级浮层)→一括灰→关闭回主页。"""
+
+    def __init__(self):
+        anchor = cv2.imread("tasks/flows/anchors/common/home_btn.png")
+        self.frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        h, w = anchor.shape[:2]
+        self.frame[80:80 + h, 80:80 + w] = anchor
+        self.state = "home"
+        self.bulk_rounds = 0
+        self.clicked = []
+
+    def screenshot(self):
+        return self.frame.copy()
+
+    def ui_tree(self, canvas=None, max_nodes=30000):
+        if canvas == "Transition":
+            return {"scene": "Home", "canvases": [{"name": "Transition", "children": []}]}
+        kids = []
+        if self.state == "received":
+            kids.append({"name": "FullScreenCloseButton", "children": [],
+                         "button": {"path": "Front/PopupService/PlayerLvUpStaminaMax(Clone)/"
+                                            "Box/Parent/FullScreenCloseButton",
+                                    "interactable": True}})
+        elif self.state == "mission":
+            kids.append({"name": "Button_BulkReceive", "children": [],
+                         "button": {"path": "Home/UICanvas/RootUI/Mission/Right/Anim/"
+                                            "Button_BulkReceive",
+                                    "interactable": self.bulk_rounds == 0}})
+        return {"scene": "Home", "canvases": [{"name": "Front" if self.state == "received"
+                                              else "UICanvas", "children": kids}]}
+
+    def click_by_path(self, path):
+        self.clicked.append(path)
+        if path.endswith("Button_BulkReceive"):
+            self.bulk_rounds += 1
+            self.state = "received"
+        elif path.endswith("FullScreenCloseButton"):
+            self.state = "mission"
+        elif path.endswith("Button_Back"):
+            self.state = "home"
+        elif self.state == "home":
+            self.state = "mission"
+        return path
+
+    def wait_settled(self, _ref, **_kwargs):
+        return self.screenshot()
+
+    @staticmethod
+    def diff_ratio(a, b):
+        return 0.0
 
 
 def check(cond, msg):
@@ -163,9 +271,15 @@ def main():
         check(full["status"] == "done" and full["actions"] == 4,
               f"装备满路径只多处理分解和关闭: {full}")
 
-        no_gift = flowgen.run_flow(StaticHomeDevice(), "claim_gifts_new", log=lambda *_: None)
-        check(no_gift["status"] == "done" and no_gift.get("detail") == "幂等跳过",
-              "主页无礼物角标时 flow 直接幂等完成，不回退 LLM")
+        no_gift = claim_gifts(GiftDevice(has_gift=False), log=lambda *_: None)
+        check(no_gift["status"] == "done" and "无可领礼物" in no_gift["detail"],
+              f"主页无礼物红点时 routine 幂等完成: {no_gift}")
+        got = claim_gifts(GiftDevice(has_gift=True), log=lambda *_: None)
+        check(got["status"] == "done" and got["actions"] == 3,
+              f"礼物一键领取三动作完成: {got}")
+        miss = claim_missions(MissionDevice(), log=lambda *_: None)
+        check(miss["status"] == "done" and miss["claims"] == 1,
+              f"任务一键领取含升级浮层收尾: {miss}")
 
         old_load_tasks = runner.load_tasks
         old_precondition = runner.check_precondition
@@ -209,17 +323,6 @@ def main():
             agent.ROUTINES["test_blocked"] = old_blocked_routine
     finally:
         time.sleep = original_sleep
-
-    # 当前礼物素材必须能跨数量匹配：历史 19 → 最新截图角标 8。
-    anchor = cv2.imread("tasks/flows/anchors/claim_gifts_new/s1.png")
-    frame = cv2.imread(".local/runs/20260901_203220/claim_idle_reward/step01.png")
-    if anchor is not None and frame is not None:
-        score = cv2.minMaxLoc(cv2.matchTemplate(frame, anchor, cv2.TM_CCOEFF_NORMED))[1]
-        check(score >= 0.94, f"礼物首锚点跨数量仍命中（score={score:.3f}）")
-    claimed = cv2.imread(".local/runs/20260901_203347/claim_gifts_new/verify.png")
-    if anchor is not None and claimed is not None:
-        score = cv2.minMaxLoc(cv2.matchTemplate(claimed, anchor, cv2.TM_CCOEFF_NORMED))[1]
-        check(score < 0.94, f"礼物领完角标消失后不再命中（score={score:.3f}）")
 
     print("\nALL PASS")
 

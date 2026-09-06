@@ -193,16 +193,16 @@ def main():
     check(res3["cleared"] == 0 and not dev3.clicks, "无可清目标 done=0 且不点收尾链")
 
     # 5) 存盘 → 按名调用（深合并覆盖）
-    f = save_program("disaster_skip_sweep", PARAMS)
-    check(f.exists() and json.loads(f.read_text(encoding="utf-8"))["name"] == "disaster_skip_sweep",
+    f = save_program("test_saved_program", PARAMS)
+    check(f.exists() and json.loads(f.read_text(encoding="utf-8"))["name"] == "test_saved_program",
           f"存盘: {f.name}")
     saved = load_saved_routines()
-    check("disaster_skip_sweep" in saved, "加载注册")
+    check("test_saved_program" in saved, "加载注册")
     dev4 = FakeDevice(3)
-    res4 = saved["disaster_skip_sweep"](dev4, None, log=lambda s: None)
+    res4 = saved["test_saved_program"](dev4, None, log=lambda s: None)
     check(res4["status"] == "done" and res4["cleared"] == 1, f"按名复跑: {res4}")
     dev5 = FakeDevice(3)
-    res5 = saved["disaster_skip_sweep"](dev5, {"targets": {"max_targets": 3}},
+    res5 = saved["test_saved_program"](dev5, {"targets": {"max_targets": 3}},
                                         log=lambda s: None)
     check(res5["cleared"] == 3, "调用时深合并覆盖 targets.max_targets")
     try:
