@@ -19,12 +19,12 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
 
 from .brain import Brain, BrainError
 from .config import HISTORY_KEEP, RUNS_DIR, TASKS_DIR
 from .flowgen import generate_flow
 from .agent import save_knowledge
+from .runstore import save_frame
 
 COORD_LIMIT = (1280, 720)
 DAILY_YAML = TASKS_DIR / "daily.yaml"
@@ -81,7 +81,7 @@ def run_teach_session(
             break
 
         frame = device.screenshot()
-        _save_frame(frame, run_dir, f"step{step:02d}.png")
+        _save_frame(frame, run_dir, f"step{step:02d}.jpg")
         if frame_cb is not None:
             try:
                 frame_cb(frame)
@@ -153,10 +153,7 @@ def run_teach_session(
                 # 真实点击语义：未命中=被遮挡/不可点，不穿透；不录无效点击
                 history.append(f"step{step}: [点击未命中 ({x},{y})——目标被遮挡或不可点] {thought}")
                 continue
-            frames_dir = run_dir / "frames"
-            frames_dir.mkdir(exist_ok=True)
-            pre_path = frames_dir / f"s{step:02d}_pre.png"
-            Image.fromarray(frame[:, :, ::-1]).save(pre_path)
+            pre_path = _save_frame(frame, run_dir / "frames", f"s{step:02d}_pre.jpg")
             record.append({
                 "step": step, "action": "click", "x": x, "y": y,
                 "thought": thought, "pre": str(pre_path.relative_to(run_dir)),
@@ -275,8 +272,8 @@ def _emit(cb, ev: dict):
         pass
 
 
-def _save_frame(frame: np.ndarray, run_dir: Path, name: str) -> None:
-    Image.fromarray(frame[:, :, ::-1]).save(run_dir / name)
+def _save_frame(frame: np.ndarray, run_dir: Path, name: str) -> Path:
+    return save_frame(frame, run_dir, name)
 
 
 def _wait_reply(device, reply_get, stop_event, frame_cb) -> dict:

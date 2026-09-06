@@ -8,7 +8,6 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
 
 from .action_executor import ActionExecutor
 from .brain import Brain, BrainError
@@ -16,6 +15,7 @@ from .config import HISTORY_KEEP, KNOWLEDGE_DIR, RUNS_DIR
 from .device import GameDevice
 from .execution import ExecutionStatus, safe_callback
 from .routines import ROUTINES  # 兼容现有测试/扩展对 agent.ROUTINES 的运行时注入
+from .runstore import clear_run, save_frame as _save_frame
 
 
 def forbidden_scene(device) -> str | None:
@@ -43,13 +43,6 @@ def load_knowledge(task_id: str) -> str:
 def save_knowledge(task_id: str, text: str) -> None:
     KNOWLEDGE_DIR.mkdir(parents=True, exist_ok=True)
     knowledge_path(task_id).write_text(text.strip() + "\n", encoding="utf-8")
-
-
-def _save_frame(frame: np.ndarray, run_dir: Path, name: str) -> Path:
-    run_dir.mkdir(parents=True, exist_ok=True)
-    path = run_dir / name
-    Image.fromarray(frame[:, :, ::-1]).save(path)
-    return path
 
 
 def _emit_thinking(event_cb, phase: str, brain=None, log=print) -> None:
@@ -110,7 +103,7 @@ def run_task(
             break
 
         frame = device.screenshot()
-        _save_frame(frame, run_dir, f"step{step:02d}.png")
+        _save_frame(frame, run_dir, f"step{step:02d}.jpg")
         safe_callback(frame_cb, frame, log=log, label="frame")
 
         if pending_click is not None:
@@ -185,10 +178,15 @@ def run_task(
 
     if result["status"] == ExecutionStatus.ERROR.value and result["steps"] >= max_steps:
         result.update(status=ExecutionStatus.INCOMPLETE.value, detail="步数上限")
-    result["run_dir"] = str(run_dir)
-    if record:
-        (run_dir / "record.json").write_text(
-            json.dumps(record_list, ensure_ascii=False, indent=1), encoding="utf-8"
-        )
-        result["record"] = record_list
+    if result["status"] == ExecutionStatus.DONE.value and not record:
+        # 普通成功 run 的 run_dir 里只有截图日志，无人消费；record 模式留给编译
+        clear_run(run_dir)
+        result["run_dir"] = ""
+    else:
+        result["run_dir"] = str(run_dir)
+        if record:
+            (run_dir / "record.json").write_text(
+                json.dumps(record_list, ensure_ascii=False, indent=1), encoding="utf-8"
+            )
+            result["record"] = record_list
     return result

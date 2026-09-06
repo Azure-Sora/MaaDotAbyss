@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Callable
 
 import numpy as np
-from PIL import Image
 
 from .execution import ExecutionResult, ExecutionStatus, safe_callback
 from .macros import observe_buttons, wait_transition_done
@@ -113,9 +112,7 @@ class ActionExecutor:
             self.log(f"step{step}: [点击未命中 ({x},{y})] 目标被遮挡或非可点目标（真实点击，不穿透）")
             return ActionOutcome()
         if self.record:
-            self.frames_dir.mkdir(parents=True, exist_ok=True)
-            pre_path = self.frames_dir / f"s{step:02d}_pre.png"
-            Image.fromarray(frame[:, :, ::-1]).save(pre_path)
+            pre_path = self.save_frame(frame, self.frames_dir, f"s{step:02d}_pre.jpg")
             self.record_list.append({
                 "step": step, "action": "click", "x": x, "y": y,
                 "thought": thought, "pre": str(pre_path.relative_to(self.run_dir)),
@@ -243,7 +240,7 @@ class ActionExecutor:
             result.steps = step
             return ActionOutcome(terminal=result, budget_credit=credit)
         frame2 = self.device.screenshot()
-        self.save_frame(frame2, self.run_dir, f"step{step:02d}_after_auto.png")
+        self.save_frame(frame2, self.run_dir, f"step{step:02d}_after_auto.jpg")
         safe_callback(self.frame_cb, frame2, log=self.log, label="frame")
         return ActionOutcome(budget_credit=credit)
 
@@ -251,7 +248,7 @@ class ActionExecutor:
         status = ExecutionStatus.parse(action.get("status", "failed"))
         if status is ExecutionStatus.DONE:
             frame2 = self.device.screenshot()
-            self.save_frame(frame2, self.run_dir, "verify.png")
+            self.save_frame(frame2, self.run_dir, "verify.jpg")
             evidence = str(action.get("evidence", "")).strip()
             validation = str(self.task.get("validation", "inline")).strip().lower()
             if validation != "strict" and evidence:

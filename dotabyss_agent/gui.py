@@ -1861,6 +1861,11 @@ def _load_app_icon(app: QApplication):
 
 
 def main():
+    try:
+        from .runstore import prune_runs
+        prune_runs()
+    except Exception:
+        pass
     app = QApplication(sys.argv)
     _load_app_icon(app)
     setTheme(Theme.DARK)

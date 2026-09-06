@@ -17,6 +17,7 @@ from .flow import run_flow
 from .flowgen import generate_flow
 from .precondition import check_precondition
 from .routines import ROUTINES, run_routine
+from .runstore import prune_runs
 from .taskfile import update_task
 
 
@@ -84,6 +85,12 @@ def run_selected(
     _brain=None,
 ) -> list[dict]:
     """按顺序执行任务；公开返回仍为 ``list[dict]``。"""
+    try:
+        removed, freed = prune_runs()
+        if removed:
+            log(f"[runstore] 清理旧 run {removed} 个，释放 {freed // 1024 // 1024}MB")
+    except Exception as exc:
+        log(f"[runstore] 清理失败（不影响运行）: {exc}")
     all_tasks = {task["id"]: task for task in load_tasks()}
     todo = [all_tasks[task_id] for task_id in task_ids if task_id in all_tasks]
     if not todo:

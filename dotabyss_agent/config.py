@@ -1,13 +1,4 @@
 """全局配置与路径常量。"""
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent.parent
-LOCAL_DIR = ROOT / ".local"          # 密钥、运行产物（gitignore）
-TASKS_DIR = ROOT / "tasks"
-KNOWLEDGE_DIR = TASKS_DIR / "knowledge"
-RUNS_DIR = LOCAL_DIR / "runs"
-
-"""全局配置与路径常量。"""
 import os
 import sys
 from pathlib import Path
@@ -57,3 +48,8 @@ ACTIVE_PROVIDER = "glm"              # 当前主力
 
 MAX_STEPS_DEFAULT = 30
 HISTORY_KEEP = 8                     # 步历史只保留最近 N 条（上下文裁剪）
+
+# run 产物（runs/ 下的截图是运行日志，不是资产；锚点资产在 tasks/flows/anchors）
+RUN_JPEG_QUALITY = 85                # 日志截图 JPEG 质量：1.6MB PNG → ~0.2MB
+RUN_RETENTION_DAYS = 10              # 超龄 run 目录整删
+RUN_MAX_BYTES = 300 * 1024 * 1024    # runs/ 总量上限，超限从最旧淘汰

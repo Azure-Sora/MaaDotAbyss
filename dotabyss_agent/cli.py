@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .config import TASKS_DIR
 from .runner import load_tasks, run_selected
+from .runstore import prune_runs
 
 
 def _explore(args) -> int:
@@ -227,6 +228,11 @@ def main():
         for t in load_tasks():
             print(f"{t['id']:24s} {t.get('name', '')}")
         return
+
+    try:
+        prune_runs()
+    except Exception:
+        pass
 
     if args.cmd == "explore":
         sys.exit(_explore(args))
