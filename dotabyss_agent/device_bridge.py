@@ -195,8 +195,27 @@ class BridgeDevice:
         except Exception:
             return False
 
-    def swipe(self, *args, **kwargs) -> None:
-        raise BridgeError("桥后端暂不支持 swipe（需游戏侧拖拽映射，doc 13 §2.4）")
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 400) -> None:
+        """拖拽（与 GameDevice.swipe 同语义，坐标=截图系 1280x720）。
+
+        uGUI 的 ScrollRect/EnhancedScroller 手势没有按钮可点，桥侧 /drag 射线找
+        起点下最上层的拖拽处理器，逐帧推进 ExecuteEvents 的 beginDrag/drag/endDrag
+        ——与真人拖动同一条事件链，全程进程内注入，零焦点（游戏可留在后台）。
+        深渊地点选择页的检查点列表就靠它下滑（深层格子 EnhancedScroller 不建节点）。
+        """
+        steps = max(4, min(40, round(duration_ms / 16)))
+        try:
+            r = bridge_post("drag", {"x1": int(x1), "y1": int(y1),
+                                     "x2": int(x2), "y2": int(y2), "steps": steps},
+                            port=self.port)
+        except BridgeError as e:
+            if "未知命令" in str(e):     # 旧插件（<0.3.0）没有 /drag：给可执行的提示
+                raise BridgeError(
+                    f"桥插件 {self.info.get('plugin') or '?'} 不支持拖拽（/drag 需 0.3.0+）"
+                    f"——重启游戏即可加载新插件") from None
+            raise
+        if not r.get("dragged"):
+            raise BridgeError(r.get("error", "拖拽失败"))
 
     # ---- 等待（与 GameDevice 同语义，帧源换成桥截图） -------------------
 

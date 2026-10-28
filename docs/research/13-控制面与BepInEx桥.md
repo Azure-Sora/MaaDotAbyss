@@ -104,9 +104,9 @@ Windows 进程创建即绑死会话，**没有跨会话/跨宿主迁移机制**�
 - 注册类注入 API = `ClassInjector.RegisterTypeInIl2Cpp<T>()`（这版 Il2CppInterop 没有 `DerivedFromTypeIl2Cpp`）；**注入类的 Awake/Update/OnDestroy 按方法名挂钩，写普通私有方法，不写 override**。
 - csproj 引用闭包：除用到的模块外还需 `Il2Cppmscorlib.dll`/`Il2CppSystem.dll`/`SharedInternalsModule`（Roslyn 解析签名用），全部 `Private=false`。
 
-**接口**：`GET /ping`；`POST /screenshot`（→ image/png）、`/ui`（Canvas 树：节点名/坐标/尺寸/TMP 文本/Button.interactable/路径）、`/click {path}`（路径精确或按钮名包含）、`/click_at {x,y}`（点下面积最小的可交互 Button → `onClick.Invoke()`）。发现文件 `BepInEx/bridge.json {port,pid,unity,plugin}`；端口配置 `BepInEx/config/DotAbyssBridge.cfg`（默认 **27124**）。
+**接口**：`GET /ping`；`POST /screenshot`（→ image/png）、`/ui`（Canvas 树：节点名/坐标/尺寸/TMP 文本/Button.interactable/路径）、`/click {path}`（路径精确或按钮名包含）、`/click_at {x,y}`（点下面积最小的可交互 Button → `onClick.Invoke()`）、`/click_ui {x,y}`（v0.2.0：射线找 IPointerClickHandler）、`/drag {x1,y1,x2,y2,steps}`（v0.3.0：射线找起点下的 IBeginDragHandler/IDragHandler/IEndDragHandler，逐帧 ExecuteEvents 推进——ScrollRect/EnhancedScroller 手势，零焦点）。发现文件 `BepInEx/bridge.json {port,pid,unity,plugin}`；端口配置 `BepInEx/config/DotAbyssBridge.cfg`（默认 **27124**）。
 
-**Python 侧** `dotabyss_agent/device_bridge.py`：`bridge_info()`（发现文件→默认端口 ping）、`BridgeDevice`（screenshot/click/click_by_path/ui_tree/wait_settled/wait_until_stable/diff_ratio；`is_foreground()` 恒真、`bring_to_front()` 空操作；**swipe 未支持**——深渊拖拽等游戏侧映射后加）。`poc/bridge_mock_test.py` 假服务回环 10 项 ALL PASS。
+**Python 侧** `dotabyss_agent/device_bridge.py`：`bridge_info()`（发现文件→默认端口 ping）、`BridgeDevice`（screenshot/click/click_by_path/click_ui/ui_tree/**swipe→`/drag`**/wait_settled/wait_until_stable/diff_ratio；`is_foreground()` 恒真、`bring_to_front()` 空操作）。`swipe` 与 MAA 后端同语义（截图系 1280×720 坐标、duration_ms 折算步骤），拖拽全程游戏内事件注入、不抢焦点。`poc/bridge_mock_test.py` 假服务回环（含 swipe→drag）ALL PASS。
 
 ### 2.6 真机验证结果（2026-08-30，三轮游戏会话全部通过）
 
@@ -130,8 +130,27 @@ Windows 进程创建即绑死会话，**没有跨会话/跨宿主迁移机制**�
 
 **遗留**：
 - [ ] `daily_pack` 剧本第 7 步（s8 锚点"OK领取奖励"）与实际弹窗链不符（确认弹窗后应先点其 OK）——等下次可领状态时 re-record 或修 yaml；
-- [x] ~~swipe 桥端映射~~（降级：深渊候选可按路径直点屏外房间，拖地图需求大减；真需要再实现拖拽事件映射）
+- [x] ~~swipe 桥端映射~~（v0.3.0 已补 `/drag`，见 §2.8）
 - [x] ~~非主城页面 `/ui` 树样本~~（2026-08-30 深渊全流程采集完成，见下）
+
+### 2.8 v0.3.0 拖拽端点（2026-10-28）
+
+起因：深渊入场「探索地点選択」的检查点列表是 EnhancedScroller，**只给视口内的格子建节点**——
+80F 打开页面时根本不在 UI 树里，必须把列表往下滑才能看见（doc 12 §14.13）。而 uGUI 的
+ScrollRect/EnhancedScroller 手势**没有按钮可点**，`/click*` 全都无能为力；同类需求还有深渊地图
+横向卷动。此前该能力标注为「降级：候选可按路径直点屏外房间」，但列表项不适用（格子连节点都没有，
+且所有格子共用同一条 Button 路径，路径点击只能命中第一个）。
+
+**`POST /drag {x1,y1,x2,y2,steps}`**（v0.3.0，已编译，部署后随游戏重启生效）：
+- 起点 `EventSystem.RaycastAll` 取最上层对象，沿层级 `GetEventHandler<T>` 找
+  `IBeginDragHandler`/`IDragHandler`/`IEndDragHandler`；
+- 用 `ExecuteEvents` 依次触发 beginDrag → 每帧一步 drag（`position`/`delta` 都填，兼容按绝对
+  位置与按增量两种实现）→ endDrag，`steps` 默认 12（Python 侧按 `duration_ms/16` 折算并夹紧）；
+- **逐帧推进**而非一帧瞬移：滚动器按帧算速度/惯性，一帧打完会被判成极高速度而飞出去；
+- 全程进程内事件注入，**零焦点、不碰 Win32 输入**，游戏可以留在后台（这是放弃「操作系统级
+  拖拽注入」方案的原因：那需要把游戏窗口前置，破坏桥的后台前提）；
+- 返回起点命中的 UI 路径；起点无命中/无拖拽处理器/上一次拖拽未结束 → 404 + 错误信息。
+- Python 侧 `BridgeDevice.swipe` 直接映射到该端点，与 MAA 后端同语义。
 
 ### 2.7 v0.2.0 与深渊 UI 直读验证（2026-08-30）
 
@@ -168,4 +187,5 @@ Windows 进程创建即绑死会话，**没有跨会话/跨宿主迁移机制**�
 - [x] 桥 spike·Python 侧 `device_bridge.py` + 假服务回环（mock ALL PASS）
 - [x] **桥真机验证**（§2.6，三轮游戏会话，全部通过；含 click_at/UI 树/端到端剧本）
 - [x] 设备后端选择器合流（`device_select.get_device`：bridge 优先 / MAA 回退）接入 runner 与 GUI 共享设备，ctl status 暴露 `backend` 字段
-- [ ] 遗留三小项（§2.6：daily_pack s8 锚点、swipe 桥端映射、非主城页面 UI 树样本）
+- [x] 桥拖拽端点 `/drag`（v0.3.0，§2.8）：ExecuteEvents 逐帧推进、零焦点；`BridgeDevice.swipe` 接入
+- [ ] 遗留两小项（§2.6：daily_pack s8 锚点、非主城页面 UI 树样本）

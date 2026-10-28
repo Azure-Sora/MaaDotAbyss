@@ -1,7 +1,7 @@
 """桥设备后端回环测试：用假桥服务（http.server）验证 device_bridge.py 客户端逻辑。
 
 不依赖游戏/真实插件。覆盖：发现文件 → ping、screenshot 解码、click_at 成功/失败、
-click_by_path、ui_tree、swipe 拒绝、no-engine 判定。
+click_by_path、ui_tree、swipe→/drag、no-engine 判定。
 跑法: python poc/bridge_mock_test.py
 """
 import json
@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 import dotabyss_agent.device_bridge as db
 from dotabyss_agent.device_bridge import BridgeDevice, BridgeError, bridge_info
 
-STATE = {"clicks": [], "buttons": True}
+STATE = {"clicks": [], "buttons": True, "drags": []}
 
 
 class MockBridge(BaseHTTPRequestHandler):
@@ -68,6 +68,14 @@ class MockBridge(BaseHTTPRequestHandler):
         elif cmd == "ui":
             body = json.dumps({"scene": "Home", "canvases": [{"name": "Canvas", "children": []}]}).encode()
             self.send_response(200)
+        elif cmd == "drag":
+            STATE["drags"].append(params)
+            if params.get("x1", 0) < 0:
+                body = json.dumps({"error": "(-1,-1) 命中 X，但无拖拽处理器"}).encode()
+                self.send_response(404)
+            else:
+                body = json.dumps({"dragged": True, "path": "/Canvas/List/Item"}).encode()
+                self.send_response(200)
         else:
             body = json.dumps({"error": "未知命令: " + cmd}).encode()
             self.send_response(404)
@@ -123,11 +131,18 @@ def main():
     tree = dev.ui_tree()
     expect(tree["scene"] == "Home", "ui_tree")
 
+    # swipe = /drag（桥内 ExecuteEvents 拖动，零焦点）：坐标原样透传，steps 按 duration 折算
+    dev.swipe(100, 300, 100, 180, duration_ms=480)
+    expect(STATE["drags"] and STATE["drags"][-1]["x1"] == 100
+           and STATE["drags"][-1]["y2"] == 180, "swipe → /drag 坐标透传")
+    expect(4 <= STATE["drags"][-1]["steps"] <= 40, "步骤数按 duration 折算并夹紧")
+
+    # 桥报错（起点无拖拽处理器）→ BridgeError，不能静默当成功
     try:
-        dev.swipe(1, 2, 3, 4)
-        expect(False, "swipe 应拒绝")
-    except BridgeError:
-        expect("swipe 拒绝", "")
+        dev.swipe(-1, -1, -1, -1)
+        expect(False, "桥拖拽报错应抛 BridgeError")
+    except BridgeError as e:
+        expect("无拖拽处理器" in str(e), "桥拖拽报错 → BridgeError")
 
     # 无桥：发现文件指向死端口且回退默认端口也被隔离 → None
     # （真游戏开着时 DEFAULT_PORT 会被真桥应答，故一并指向死端口保证确定性）

@@ -26,6 +26,9 @@ public sealed class BridgeBehaviour : MonoBehaviour
     private Texture2D _captureTex;
     private TaskCompletionSource<byte[]> _pngWaiter;
 
+    // 拖拽状态（逐帧推进，见 DragAsync）
+    private DragState _drag;
+
     // Il2CppInterop 注入类的魔术方法按名字挂钩（非 override）
     private void Awake()
     {
@@ -47,6 +50,7 @@ public sealed class BridgeBehaviour : MonoBehaviour
             catch (Exception e) { BridgePlugin.Log.LogWarning($"main job: {e.Message}"); }
         }
         PumpCapture();
+        if (_drag != null) AdvanceDrag();
     }
 
     // ---- 截图（主线程状态机） ------------------------------------------
@@ -286,6 +290,141 @@ public sealed class BridgeBehaviour : MonoBehaviour
             if (contains == null && b.gameObject.name.Contains(pathOrName)) contains = b;
         }
         return contains;
+    }
+
+    // ---- 拖拽（主线程逐帧推进） -----------------------------------------
+
+    private sealed class DragState
+    {
+        public string HitPath;
+        public string Error;
+        public Vector2 Start;
+        public Vector2 End;
+        public Vector2 Prev;
+        public int Steps;
+        public int Index;
+        public UnityEngine.EventSystems.PointerEventData Pd;
+        public GameObject DragHandler;
+        public GameObject EndHandler;
+        public TaskCompletionSource<string> Waiter;
+    }
+
+    /// <summary>
+    /// 拖拽（HTTP 线程调用）：uGUI 的 ScrollRect/EnhancedScroller 手势没有按钮可点，
+    /// 只能沿射线命中的层级找 IBeginDragHandler / IDragHandler / IEndDragHandler
+    /// 用 ExecuteEvents 逐个触发（与真人拖动同一条事件链）。逐帧推进避免一帧瞬移
+    /// 让滚动器算出离谱的惯性；全程进程内事件注入，游戏可留在后台。
+    /// 坐标 = 截图系（y 自顶向下），返回起点命中的 UI 路径。
+    /// </summary>
+    public Task<string> DragAsync(int x1, int y1, int x2, int y2, int steps)
+    {
+        var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        MainThreadJobs.Enqueue(() =>
+        {
+            try { _drag = BeginDrag(x1, y1, x2, y2, steps, tcs); }
+            catch (Exception e) { tcs.TrySetException(e); }
+        });
+        return tcs.Task;
+    }
+
+    private DragState BeginDrag(int x1, int y1, int x2, int y2, int steps,
+                                TaskCompletionSource<string> waiter)
+    {
+        if (_drag != null) throw new InvalidOperationException("上一次拖拽还没结束");
+        if (steps < 1) steps = 1;
+        if (steps > 120) steps = 120;
+        int h = Screen.height;
+        var start = new Vector2(x1, h - y1);
+        var end = new Vector2(x2, h - y2);
+        var es = UnityEngine.EventSystems.EventSystem.current;
+        if (es == null) throw new InvalidOperationException("无 EventSystem");
+        var pd = new UnityEngine.EventSystems.PointerEventData(es)
+        {
+            position = start,
+            pressPosition = start,
+            button = UnityEngine.EventSystems.PointerEventData.InputButton.Left,
+            pointerId = -1,
+            clickCount = 1,
+        };
+        var results = new Il2CppSystem.Collections.Generic.List<UnityEngine.EventSystems.RaycastResult>();
+        es.RaycastAll(pd, results);
+        if (results.Count == 0) throw new KeyNotFoundException($"({x1},{y1}) 无 UI 命中");
+        var hit = results[0];
+        // 相机信息随射线结果带进来（Engine/View/Canvas 是相机空间画布）：
+        // pressEventCamera/enterEventCamera 由这两个字段派生
+        pd.pointerPressRaycast = hit;
+        pd.pointerCurrentRaycast = hit;
+        var go = hit.gameObject;
+        var begin = UnityEngine.EventSystems.ExecuteEvents
+            .GetEventHandler<UnityEngine.EventSystems.IBeginDragHandler>(go);
+        var drag = UnityEngine.EventSystems.ExecuteEvents
+            .GetEventHandler<UnityEngine.EventSystems.IDragHandler>(go);
+        var endHandler = UnityEngine.EventSystems.ExecuteEvents
+            .GetEventHandler<UnityEngine.EventSystems.IEndDragHandler>(go);
+        if (begin == null && drag == null && endHandler == null)
+            throw new KeyNotFoundException($"({x1},{y1}) 命中 {go.name}，但无拖拽处理器");
+        pd.pointerDrag = drag != null ? drag : go;
+        var state = new DragState
+        {
+            HitPath = NodePath(go.transform),
+            Start = start,
+            End = end,
+            Prev = start,
+            Steps = steps,
+            Pd = pd,
+            DragHandler = drag,
+            EndHandler = endHandler,
+            Waiter = waiter,
+        };
+        if (begin != null)
+            UnityEngine.EventSystems.ExecuteEvents.Execute<UnityEngine.EventSystems.IBeginDragHandler>(
+                begin, pd, UnityEngine.EventSystems.ExecuteEvents.beginDragHandler);
+        pd.dragging = true;
+        return state;
+    }
+
+    private void AdvanceDrag()
+    {
+        var st = _drag;
+        if (st == null) return;
+        try
+        {
+            st.Index++;
+            float t = (float)st.Index / st.Steps;
+            var cur = new Vector2(Mathf.Lerp(st.Start.x, st.End.x, t),
+                                  Mathf.Lerp(st.Start.y, st.End.y, t));
+            st.Pd.delta = cur - st.Prev;
+            st.Pd.position = cur;
+            st.Prev = cur;
+            if (st.DragHandler != null)
+                UnityEngine.EventSystems.ExecuteEvents.Execute<UnityEngine.EventSystems.IDragHandler>(
+                    st.DragHandler, st.Pd, UnityEngine.EventSystems.ExecuteEvents.dragHandler);
+            if (st.Index >= st.Steps) FinishDrag();
+        }
+        catch (Exception e)
+        {
+            st.Error = e.Message;
+            FinishDrag();
+        }
+    }
+
+    private void FinishDrag()
+    {
+        var st = _drag;
+        _drag = null;
+        if (st == null) return;
+        st.Pd.dragging = false;
+        if (st.EndHandler != null)
+        {
+            try
+            {
+                UnityEngine.EventSystems.ExecuteEvents.Execute<UnityEngine.EventSystems.IEndDragHandler>(
+                    st.EndHandler, st.Pd, UnityEngine.EventSystems.ExecuteEvents.endDragHandler);
+            }
+            catch (Exception e) { st.Error ??= e.Message; }
+        }
+        if (st.Error != null) st.Waiter.TrySetException(new InvalidOperationException(st.Error));
+        else st.Waiter.TrySetResult(st.HitPath);
     }
 
     internal static string Esc(string s)

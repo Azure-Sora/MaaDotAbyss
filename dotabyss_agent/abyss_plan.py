@@ -14,7 +14,6 @@ from dataclasses import dataclass, field
 
 # 四色（游戏内组名：インパクト/ラッシュ/セーフ/リスク）
 COLORS = ("impact", "rush", "safe", "risk")
-CONFLICT_PAIRS = {"impact": "rush", "rush": "impact", "safe": "risk", "risk": "safe"}
 
 # 房间基准价值（精英/装备为主 → 精英最高；宝箱=垃圾垫底；商店 V1 跳过）
 ROOM_WEIGHTS = {"elite": 10.0, "event": 6.0, "battle": 4.0, "treasure": 1.0,
@@ -41,15 +40,18 @@ class AbyssLedger:
     coins: int                # 与 boss 层续关的継続券是两种东西（用户指认 2026-09-03）
     buffs: dict = field(default_factory=dict)   # color -> count
     quota: dict = field(default_factory=dict)   # color -> 目标数量
-    carry_cap: int = 31
+    carry_cap: int = 31        # 总携带上限：基础 31，随科技树提升（GUI 可设）
     target_floor: int = 30
     hp_lost_pct: int = 0        # 自上次战斗累计事件扣血（百分比点数）
     hp_budget_pct: int = 30     # 两场战斗之间允许的累计扣血
     erosion_safe: int = 80      # 侵蚀安全线（到线回复房价值飙升）
     grant_ack_pending: bool = False  # 弹窗拿码后待获得页消费（防重复计数，非规划态）
+    held_extra: int = 0         # 续局恢复时未定位到色的持码余量（总数真值-分色实读；
+                                # 虚拟列表末行 1-4 个不可知）——只进 total_codes 的
+                                # 满仓判定，不参与分色缺口；分色真值回填后清零
 
     def total_codes(self) -> int:
-        return sum(self.buffs.values())
+        return sum(self.buffs.values()) + self.held_extra
 
     def deficit(self, color: str) -> int:
         return self.quota.get(color, 0) - self.buffs.get(color, 0)
@@ -105,9 +107,10 @@ def pick_code(options: list[dict], led: AbyssLedger, rerolls_left: int) -> tuple
     """返回 ("take", 选项下标) | ("reroll", None) | ("skip", None)。
 
     options: [{"color": impact/rush/safe/risk, "power": 战力增量数字}]
-    规则：配额缺口最大的色优先 → 同色内战力增量最高；冲突对污染回避
-    （对色有持码且对色配额未满时拿此色会互减，两败俱伤）；全不合适→有余量先
+    规则：配额缺口最大的色优先 → 同色内战力增量最高；全不合适→有余量先
     リロール；配额全满不拿（受け取らない），不追求溢出。
+    冲突对（黄红/蓝紫）同持只互减各自 combo 计数、不禁止同拿——配额为准
+    （刷对应色技能点本就需要冲突对同拿，2026-09-09 用户指正，旧版误拦）。
     """
     if led.total_codes() >= led.carry_cap:
         return ("skip", None)
@@ -116,9 +119,6 @@ def pick_code(options: list[dict], led: AbyssLedger, rerolls_left: int) -> tuple
         c = opt["color"]
         if led.deficit(c) <= 0:
             continue
-        pair = CONFLICT_PAIRS[c]
-        if led.buffs.get(pair, 0) > 0 and led.deficit(pair) > 0:
-            continue  # 拿它会互减正在攒的对色
         scored.append((led.deficit(c), int(opt.get("power", 0)), i))
     if scored:
         scored.sort(reverse=True)

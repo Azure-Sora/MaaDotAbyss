@@ -37,7 +37,7 @@ r = pick_code([{"color": "impact", "power": 400}, {"color": "safe", "power": 400
                {"color": "risk", "power": 1200}], l, 2)
 assert r == ("take", 1), f"缺口最大的 safe 应入选: {r}"
 
-# 冲突对单边拿取：impact 有缺口入选；rush 无缺口跳过（rush 无持码，无污染问题）
+# 冲突对单边拿取：impact 有缺口入选；rush 无缺口跳过
 r = pick_code([{"color": "impact", "power": 400}, {"color": "rush", "power": 900}], l, 2)
 assert r == ("take", 0), f"impact 按缺口入选: {r}"
 
@@ -52,10 +52,15 @@ assert r == ("skip", None), f"重摇耗尽应放弃: {r}"
 r = pick_code([{"color": "impact", "power": 400}], led(buffs={"impact": 3, "safe": 6}), 0)
 assert r == ("skip", None), "配额全满应放弃"
 
-# 冲突污染回避：safe 配额进行中（已持 2），此时出现 risk（紫与蓝互斥）
-l = led(buffs={"safe": 2})
+# 冲突对同拿：蓝紫都在配额内时照常按缺口拿（同持只互减 combo 计数，不拦码）
+l = led(buffs={"safe": 2}, quota={"impact": 3, "rush": 0, "safe": 6, "risk": 4})
 r = pick_code([{"color": "risk", "power": 9999}], l, 0)
-assert r == ("skip", None), "拿 risk 会互减正在攒的 safe，应放弃"
+assert r == ("take", 0), f"冲突对在配额内应照常拿取: {r}"
+
+# 总携带上限：缺口还在但已持满 carry_cap → 放弃
+l = led(buffs={"safe": 31}, quota={"impact": 0, "rush": 0, "safe": 40, "risk": 0})
+r = pick_code([{"color": "safe", "power": 900}], l, 2)
+assert r == ("skip", None), f"满仓应放弃: {r}"
 
 # ---- 回复房 ----
 assert pick_heal(led()) == "purify", "默认浄化"

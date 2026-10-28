@@ -216,6 +216,23 @@ public sealed class BridgeServer
                     return (200, Json("{\"clicked\":true,\"path\":\"" + BridgeBehaviour.Esc(clicked) + "\"}"), "application/json");
                 }
 
+                case "drag":
+                {
+                    var p = ParseJson(body);
+                    int x1 = int.Parse(p.TryGetValue("x1", out var vx1) ? vx1 : "-1");
+                    int y1 = int.Parse(p.TryGetValue("y1", out var vy1) ? vy1 : "-1");
+                    int x2 = int.Parse(p.TryGetValue("x2", out var vx2) ? vx2 : "-1");
+                    int y2 = int.Parse(p.TryGetValue("y2", out var vy2) ? vy2 : "-1");
+                    int steps = 12;
+                    if (p.TryGetValue("steps", out var vst)) int.TryParse(vst, out steps);
+                    if (x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0)
+                        return (400, JsonError("缺少 x1/y1/x2/y2"), "application/json");
+                    var task = _owner.DragAsync(x1, y1, x2, y2, steps);
+                    if (!task.Wait(15000))
+                        return (504, JsonError("拖拽超时（主线程阻塞或未渲染）"), "application/json");
+                    return (200, Json("{\"dragged\":true,\"path\":\"" + BridgeBehaviour.Esc(task.Result) + "\"}"), "application/json");
+                }
+
                 default:
                     return (404, JsonError("未知命令: " + cmd), "application/json");
             }
@@ -223,7 +240,9 @@ public sealed class BridgeServer
         catch (AggregateException ae)
         {
             var inner = ae.InnerException?.Message ?? ae.Message;
-            if (inner.Contains("未找到") || inner.Contains("没有可交互"))
+            if (inner.Contains("未找到") || inner.Contains("没有可交互")
+                || inner.Contains("无 UI 命中") || inner.Contains("无拖拽处理器")
+                || inner.Contains("上一次拖拽"))
                 return (404, JsonError(inner), "application/json");
             return (500, JsonError(inner), "application/json");
         }

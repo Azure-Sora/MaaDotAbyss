@@ -835,12 +835,19 @@ class AbyssPage(QWidget):
         self.quota_spins: dict[str, VSpinBox] = {}
         for color, zh in QUOTA_ZH:
             sp = VSpinBox()
-            sp.setRange(0, 31)
+            sp.setRange(0, 99)
             self.quota_spins[color] = sp
             row2.addWidget(BodyLabel(zh))
             row2.addWidget(sp)
         self.quota_spins["safe"].setValue(6)
         self.quota_spins["rush"].setValue(3)
+        row2.addWidget(BodyLabel("总上限"))
+        self.carry_cap = VSpinBox()
+        self.carry_cap.setRange(1, 99)
+        self.carry_cap.setValue(31)
+        self.carry_cap.setToolTip("代码总携带上限：基础 31，随科技树提升。开局会自动按"
+                                  "游戏内浮层实测值校准，此处填写作读取失败时的兜底")
+        row2.addWidget(self.carry_cap)
         row2.addStretch(1)
         gv.addLayout(row2)
 
@@ -902,6 +909,7 @@ class AbyssPage(QWidget):
             "max_rooms": self.max_rooms.value(),
             "settle_mode": self.settle_mode.currentIndex(),
             "quota": {c: sp.value() for c, sp in self.quota_spins.items()},
+            "carry_cap": self.carry_cap.value(),
         }
         try:
             ABYSS_PARAMS_PATH.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
@@ -914,7 +922,7 @@ class AbyssPage(QWidget):
         except (OSError, json.JSONDecodeError):
             return
         for key, w in (("target", self.target), ("start_floor", self.start_floor),
-                       ("max_rooms", self.max_rooms)):
+                       ("max_rooms", self.max_rooms), ("carry_cap", self.carry_cap)):
             v = data.get(key)
             if isinstance(v, (int, float)):
                 w.setValue(int(v))       # 超范围时 Qt 自动钳回合法区间
@@ -958,7 +966,8 @@ class AbyssPage(QWidget):
         for val in self.ledger_vals.values():
             val.setText("-")
         args = (target, start_floor, quota, self.provider.currentText(), self.max_rooms.value(),
-                "takeover" if self.settle_mode.currentIndex() == 1 else "settle")
+                "takeover" if self.settle_mode.currentIndex() == 1 else "settle",
+                self.carry_cap.value())
         self._save_params()     # 启动即记住本次填法，下次打开自动恢复
         self.state.worker = threading.Thread(target=self._work, args=args, daemon=True)
         self.state.worker.start()
@@ -968,7 +977,8 @@ class AbyssPage(QWidget):
         self.state.stop_event.set()
         self.status_label.setText("停止中（下一个日志点生效；战斗等待中需等本场结束）…")
 
-    def _work(self, target, start_floor, quota, provider, max_rooms, settle_mode="settle"):
+    def _work(self, target, start_floor, quota, provider, max_rooms, settle_mode="settle",
+              carry_cap=31):
         s = self.state.sig
         stop = self.state.stop_event
 
@@ -984,7 +994,7 @@ class AbyssPage(QWidget):
                 s.ledger.emit(self._snapshot())
 
         try:
-            from .abyss import enter_run, run_to_floor
+            from .abyss import enter_run, restore_held_codes, run_to_floor
             from .abyss_plan import AbyssLedger
             from .abyss_ui import read_hud
             from .brain import Brain
@@ -997,8 +1007,9 @@ class AbyssPage(QWidget):
             led = AbyssLedger(
                 floor=hud.get("floor", start_floor), erosion=hud.get("erosion", 0),
                 keys=hud.get("keys", 0), coins=hud.get("coins", 0),
-                quota=quota, target_floor=target)
+                quota=quota, target_floor=target, carry_cap=carry_cap)
             self._led = led
+            restore_held_codes(device, led, log=log)   # 续局持码恢复 + 上限按游戏校准
             brain = Brain(provider=provider)   # 未知名代码 → 视觉定色入册
             brain.task_ctx = "abyss"
             r = run_to_floor(device, led, brain=brain, max_rooms=max_rooms, log=log,

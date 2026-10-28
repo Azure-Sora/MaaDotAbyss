@@ -40,7 +40,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .abyss_plan import (AbyssLedger, CONFLICT_PAIRS, Candidate, event_score,
+from .abyss_plan import (AbyssLedger, Candidate, event_score,
                          pick_code, pick_room, ticket_decision)
 from .abyss_ui import _walk_path
 from .config import TASKS_DIR
@@ -592,6 +592,8 @@ def _handle_code_popup(device, led: AbyssLedger, brain, log=print) -> None:
                  for o in options]
     verb, idx = pick_code(plan_opts, led, rerolls)
     log(f"  代码弹窗: {[(o['name'], o['color'], o['power']) for o in options]} → {verb}")
+    if verb == "skip" and led.total_codes() >= led.carry_cap:
+        log(f"  （总携带已满 {led.total_codes()}/{led.carry_cap}——上限随科技树提升，GUI 可改）")
     if verb == "reroll":
         device.click_by_path(_popup_btn(popup, "Button_Reroll"))
         return
@@ -1106,8 +1108,9 @@ def _shop_buy_one(device, offer: dict, log=print) -> None:
 
 def _resolve_shop(device, led: AbyssLedger, brain, log=print) -> None:
     """商店：刷出配额缺口色系的代码且买得起 → 主动买（用户 2026-09-06 指示），
-    全部下手后按 X 走人。缺口判定复用 pick_code 规则：deficit>0 且不与正攒的对色
-    互减；未知色保守不买（宁可漏买不花冤枉钱）；持码满 carry_cap 不买。"""
+    全部下手后按 X 走人。缺口判定复用 pick_code 规则：deficit>0（冲突对同拿
+    只互减 combo 计数，不拦）；未知色保守不买（宁可漏买不花冤枉钱）；
+    持码满 carry_cap 不买。"""
     offers, coins = _collect_shop_offers(device.ui_tree(max_nodes=30000))
     if coins:
         led.coins = coins
@@ -1125,9 +1128,6 @@ def _resolve_shop(device, led: AbyssLedger, brain, log=print) -> None:
             if o["sold"] or o["color"] is None or o["price"] <= 0:
                 continue
             if led.deficit(o["color"]) <= 0 or led.total_codes() >= led.carry_cap:
-                continue
-            pair = CONFLICT_PAIRS[o["color"]]
-            if led.buffs.get(pair, 0) > 0 and led.deficit(pair) > 0:
                 continue
             if o["price"] > led.coins:
                 continue
@@ -1414,8 +1414,103 @@ def reconcile_code_counts(device, led: AbyssLedger, log=print,
                 log(f"  [对账] 代码数回填: {diff}（有漏计入码，已按游戏真值补齐）")
             else:
                 log(f"  [对账] 代码数与游戏一致: {counts}")
+            led.held_extra = 0   # 分色真值已回填，恢复期的未定位余量作废
             return
         time.sleep(2.0)
+
+
+# ---- 续局恢复持码数（アビスコード 浮层，2026-09-09） --------------------------------
+# 续局从检查点进场时游戏侧照常还原持码，但账本 buffs 从 0 起算——配额缺口虚高、
+# 满仓判定失效（2026-09-09 用户指认）。开局点开地图右侧 アビスコード 按钮读浮层：
+# - 头部「N/M」= 总持码/携带上限的游戏真值（M 随科技树提升，GUI 填的只是兜底）；
+# - 头部四色计量条（Skill01-04 的 ACGauge01-15）= 各色持码数，每码 +1 格、15 格封顶，
+#   点亮态是色系亮色、未点亮纯黑，树里只有 sprite 不可见（恩恵一覧弹窗同理），
+#   故按树给的固定格坐标截图采样判亮（2026-09-09 实测 rush 1 码恰好亮 1 格）；
+# - 超 15 格的截断差值进 held_extra，只参与满仓判定不污染分色缺口。
+
+_CODE_SKILL_COLORS = {"インパクト": "impact", "ラッシュ": "rush",
+                      "セーフ": "safe", "リスク": "risk"}
+_CODE_PIP_LIT = 60.0   # 格心 5×5 均值最大通道：点亮 ≥100 实测，未点亮 = 0
+
+
+def _pip_lit(frame, rect) -> bool:
+    x0, y0, x1, y1 = rect
+    cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+    patch = frame[max(0, cy - 2):cy + 3, max(0, cx - 2):cx + 3]
+    if patch.size == 0:
+        return False
+    return float(patch.reshape(-1, 3).mean(axis=0).max()) >= _CODE_PIP_LIT
+
+
+def _read_gauge_counts(frame, info) -> dict:
+    """头部 Info_AbyssCode 四个 Skill 组件：按色系标签分组数点亮格。"""
+    def walk(n):
+        yield n
+        for c in n.get("children", []):
+            yield from walk(c)
+
+    counts = {}
+    for sk in (n for n in walk(info) if n.get("name", "").startswith("Skill")):
+        label = next((x.get("text") or "" for x in walk(sk)
+                      if x.get("name") == "Text" and (x.get("text") or "").strip()), "")
+        color = next((c for p, c in _CODE_SKILL_COLORS.items() if label.startswith(p)), None)
+        pips = sorted((g["screen"] for g in walk(sk)
+                       if g.get("name", "").startswith("ACGauge") and g.get("screen")),
+                      key=lambda r: r[0])
+        if color and pips:
+            counts[color] = sum(1 for r in pips if _pip_lit(frame, r))
+    return counts
+
+
+def restore_held_codes(device, led: AbyssLedger, log=print) -> None:
+    """开局恢复持码数：开 アビスコード 浮层，头部计量条读四色持码 + N/M 校准总数与
+    上限。任何失败只告警不阻断（按 0 持码继续，等首次对账补齐）。"""
+    if _scene(device) != "Nether":
+        log("[恢复] 不在深渊地图，跳过持码恢复")
+        return
+    try:
+        popup = None
+        for _ in range(3):
+            tree = device.ui_tree(max_nodes=30000)
+            popup = next((n for n in _walk_all(tree)
+                          if n["name"].startswith("Popup_NetherAbyssCodeList")
+                          and any(x.get("name") == "Info_AbyssCode"
+                                  for x, _ in _walk_path(n))), None)
+            if popup is not None:
+                break
+            btn = next((n for n in _walk_all(tree)
+                        if n["name"] == "Button_AbyssCode" and "button" in n), None)
+            if btn is None:
+                raise RuntimeError("地图上未找到 アビスコード 按钮")
+            device.click_by_path(btn["button"]["path"])
+            time.sleep(2.0)
+        if popup is None:
+            raise RuntimeError("アビスコード 浮层未挂出")
+        frame = device.screenshot()
+        info = next(x for x, _ in _walk_path(popup) if x.get("name") == "Info_AbyssCode")
+        counts = _read_gauge_counts(frame, info)
+        if not counts:
+            raise RuntimeError("头部计量条未读到任何色系")
+        m = re.search(r"(\d+)\s*/\s*(\d+)",
+                      " ".join((x.get("text") or "") for x, _ in _walk_path(popup)))
+        total = int(m.group(1)) if m else None
+        cap = int(m.group(2)) if m else None
+        led.buffs = dict(counts)
+        led.held_extra = max(0, (total or 0) - sum(counts.values()))
+        if cap:
+            led.carry_cap = cap
+        log(f"[恢复] 持码: {counts} 总 {total if total is not None else '？'}"
+            f"/{cap or led.carry_cap} 未定位余量 {led.held_extra}")
+        device.click_by_path(_popup_btn(popup, "Anim/Button_Close"))
+        for _ in range(4):
+            time.sleep(0.8)
+            tree = device.ui_tree(max_nodes=20000)
+            if not any(n["name"].startswith("Popup_NetherAbyssCodeList")
+                       for n in _walk_all(tree)):
+                return
+        log("  [恢复] 浮层未退场，留给排空逻辑兜底")
+    except Exception as e:
+        log(f"  [恢复] 持码数恢复失败（{e.__class__.__name__}: {e}），按 0 持码继续")
 
 
 def _wait_map_stable(device, led: AbyssLedger | None = None, brain=None, log=print) -> None:
@@ -1482,6 +1577,187 @@ def _tap_text(device, keyword: str, log=print, tree: dict | None = None,
     return False
 
 
+# ---- 地点选择页：检查点列表（EnhancedScroller，深层格子被视口裁掉） -------------------
+# 2026-10-28 修复：列表只为「视口内 + 少量缓冲」的格子建节点——打开页面时只有
+# 10F..70F（70F 还被视口下沿裁掉一半），80F 根本不在 UI 树里，旧实现直接按文本找
+# 「80F」必然报 RuntimeError「地点选择页未找到检查点 80F」。现按视口滚动补读：
+# 目标格不存在/被裁 → 在 ScrollerV 里往上拖一屏（内容上移=往下滚）→ 重读，目标格
+# 中心进入视口后射线点击，最后用卡片副标题「{N}Fからゲームを開始する」核验。
+
+_STAGE_CELL_RE = re.compile(r"^\d+F$")
+
+
+def _walk_active(node, inherited: bool = True):
+    """(node, activeInHierarchy)：桥导出的 active 只是 activeSelf，祖先关掉也算不可见。"""
+    act = inherited and bool(node.get("active", True))
+    yield node, act
+    for c in node.get("children", []):
+        yield from _walk_active(c, act)
+
+
+def _walk_active_tree(tree):
+    for c in tree.get("canvases", []):
+        yield from _walk_active(c)
+
+
+def _stage_scroller(tree):
+    """地点选择页检查点列表的视口节点（CheckPoint 卡片里的 ScrollerV）。"""
+    for root, ok in _walk_active_tree(tree):
+        if not ok or root.get("name") != "CheckPoint":
+            continue
+        for n in _walk_node(root):
+            if n.get("name") == "ScrollerV" and n.get("screen"):
+                return n
+    return None
+
+
+def _stage_cells(tree) -> list[tuple[str, dict, bool]]:
+    """检查点列表的层号格 [(文本, 节点, 是否可见)]（含 EnhancedScroller 屏外缓冲格）。"""
+    scroller = _stage_scroller(tree)
+    if scroller is None:
+        return []
+    out = []
+    for n, act in _walk_active(scroller):
+        if n.get("name") != "List_StageSelect" or not n.get("screen"):
+            continue
+        t = next((c.get("text") for c in _walk_node(n) if c.get("text")), "")
+        t = (t or "").strip()
+        if _STAGE_CELL_RE.match(t):
+            out.append((t, n, act))
+    return out
+
+
+def _cell_center_hittable(node, act: bool, vp) -> bool:
+    """格子中心是否落在列表视口内（视口外的格子射线点不到：会命中遮罩/卡片底）。"""
+    if not act:
+        return False
+    s = node["screen"]
+    cx, cy = (s[0] + s[2]) // 2, (s[1] + s[3]) // 2
+    return vp[0] + 2 <= cx <= vp[2] - 2 and vp[1] + 2 <= cy <= vp[3] - 2
+
+
+def _drag_stage_list(device, vp, log=print, down: bool = True) -> None:
+    """检查点列表滑一屏。down=True 从下往上拖（内容上移=往下滚），反之回滚。"""
+    x0, y0, x1, y1 = vp[:4]
+    span = max(y1 - y0, 3)
+    cx = (x0 + x1) // 2
+    lo, hi = y0 + round(span * 0.22), y0 + round(span * 0.78)
+    if down:
+        device.swipe(cx, hi, cx, lo, duration_ms=450)
+    else:
+        device.swipe(cx, lo, cx, hi, duration_ms=450)
+    log("  [检查点] 列表" + ("下滑一屏" if down else "上滑一屏"))
+
+
+def _checkpoint_picked(tree, floor: int) -> bool:
+    """卡片副标题核验：选中后变成「{floor}Fからゲームを開始する」。"""
+    kw = f"{floor}Fからゲームを"
+    return any(act and kw in (n.get("text") or "")
+               for n, act in _walk_active_tree(tree))
+
+
+def _stage_missing_msg(cells, floor: int, why: str) -> str:
+    seen = "/".join(t for t, _, _ in cells) or "无"
+    return (f"{why}仍未找到检查点 {floor}F（当前可见: {seen}）"
+            f"——该层可能尚未解锁，或起始检查点填错了")
+
+
+def _click_stage_cell(device, node, floor: int, log=print) -> bool:
+    s = node["screen"]
+    cx, cy = (s[0] + s[2]) // 2, (s[1] + s[3]) // 2
+    try:
+        hit = device.click_ui(cx, cy)
+    except AttributeError:      # MAA 后端没有射线点击 → 真实点击兜底
+        device.tap(cx, cy)
+        log(f"  [检查点] 点击 {floor}F ({cx},{cy})")
+        return True
+    except Exception as e:      # 无命中等：返回 False 让上层重试/继续下滑
+        log(f"  [检查点] 点击 {floor}F ({cx},{cy}) 未命中: {e}")
+        return False
+    if "PullOut" in hit or "Retreat" in hit:
+        raise RuntimeError(f"射线命中撤退按钮 {hit}——立即停止")
+    log(f"  [检查点] 点击 {floor}F ({cx},{cy}) → {hit}")
+    return "List_StageSelect" in hit
+
+
+def _select_checkpoint(device, floor: int, log=print, wait_s: float = 12.0,
+                       max_drags: int = 8, max_clicks: int = 3) -> None:
+    """地点选择页选中 {floor}F 检查点（深层格子先下滑列表再点）。
+
+    列表是 EnhancedScroller：只给视口内（+少量缓冲）的格子建节点，80F 打开页面时
+    根本不在树里。这里「找格子 → 被裁/不存在就在视口里往上拖一屏 → 重读」，目标格
+    中心进入视口后射线点击，并用卡片副标题核验确实选中（点歪/点到别的层能发现）。
+    """
+    kw = f"{floor}F"
+    tree = device.ui_tree(max_nodes=30000)
+    deadline = time.time() + wait_s
+    card_clicked = False
+    while True:
+        vp_node = _stage_scroller(tree)
+        if vp_node is not None and _stage_cells(tree):
+            break
+        if time.time() >= deadline:
+            raise RuntimeError("地点选择页检查点列表未挂出（页面/卡片未就绪）")
+        if vp_node is not None and not card_clicked:
+            # 检查点卡片未激活时列表不建节点：点一下卡片再等
+            card = next((n for n, ok in _walk_active_tree(tree) if ok and
+                         (n.get("button") or {}).get("path", "").endswith(
+                             "/Layout/CheckPoint/Button")), None)
+            if card is not None:
+                device.click_by_path(card["button"]["path"])
+                card_clicked = True
+                log("  [检查点] 点击检查点卡片展开列表")
+        time.sleep(1.0)
+        tree = device.ui_tree(max_nodes=30000)
+
+    if _checkpoint_picked(tree, floor):
+        log(f"  [检查点] {kw} 已是当前选择")
+        return
+    vp = vp_node["screen"]
+    last_sig = None
+    stuck = 0
+    drags = clicks = 0
+    while True:
+        cells = _stage_cells(tree)
+        matches = [(n, act) for t, n, act in cells if t == kw]
+        target = next(((n, act) for n, act in matches
+                       if _cell_center_hittable(n, act, vp)), None)
+        if target is not None:
+            if _click_stage_cell(device, target[0], floor, log=log):
+                time.sleep(0.7)
+                tree = device.ui_tree(max_nodes=30000)
+                if _checkpoint_picked(tree, floor):
+                    log(f"  [检查点] 已选中 {kw}")
+                    return
+            clicks += 1
+            if clicks >= max_clicks:
+                raise RuntimeError(f"检查点 {kw} 点击后未生效（卡片副标题没有变成 {kw}）")
+            time.sleep(0.5)
+            continue
+        if drags >= max_drags:
+            raise RuntimeError(_stage_missing_msg(cells, floor, f"滑动 {max_drags} 次"))
+        # 拖拽方向：先看可见层号（目标比最小可见层还小 → 滑过头了，回滚），
+        # 有目标格节点时再用它的位置精确判：中心在视口下方→下滑，上方→回滚
+        visible_floors = [int(t[:-1]) for t, n, act in cells if act]
+        down = floor > min(visible_floors) if visible_floors else True
+        seen = next(((n, act) for n, act in matches if act), None)
+        if seen is not None and seen[0].get("screen"):
+            cy = (seen[0]["screen"][1] + seen[0]["screen"][3]) // 2
+            down = cy > vp[3]
+        # 只管可见格的位移：EnhancedScroller 的缓冲池节点位置是旧的，会干扰判停
+        sig = tuple((t, n["screen"][1]) for t, n, act in cells if act)
+        stuck = stuck + 1 if sig == last_sig else 0
+        if stuck >= 2:      # 连拖两次纹丝不动才算到底（偶发一次手势被吃掉）
+            raise RuntimeError(_stage_missing_msg(cells, floor, "列表已滑到底"))
+        last_sig = sig
+        _drag_stage_list(device, vp, log=log, down=down)
+        drags += 1
+        time.sleep(0.8)
+        tree = device.ui_tree(max_nodes=30000)
+        vp_node = _stage_scroller(tree) or vp_node
+        vp = vp_node["screen"]
+
+
 def enter_run(device, start_floor: int, log=print) -> None:
     """从 NetherTop 入口一路点到深渊地图；已在地图（Nether）中则跳过。"""
     time.sleep(1.5)
@@ -1495,9 +1771,8 @@ def enter_run(device, start_floor: int, log=print) -> None:
         "/NetherTop/UICanvas/RootUI/UIGroup/Scene_NetherTop/Button_GateStart/Button_Start")
     log("[入场] 探索開始")
     time.sleep(2.0)
-    # 地点选择：点目标层检查点（如 20F）→ 確定
-    if not _tap_text(device, f"{start_floor}F", log=log):
-        raise RuntimeError(f"地点选择页未找到检查点 {start_floor}F")
+    # 地点选择：选目标层检查点（80F 等深层在 ScrollerV 视口外，自动下滑）→ 確定
+    _select_checkpoint(device, start_floor, log=log)
     time.sleep(0.6)
     if not _tap_text(device, "確定", log=log):
         raise RuntimeError("地点选择页未找到 確定")
