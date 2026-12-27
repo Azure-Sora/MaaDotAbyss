@@ -1,81 +1,27 @@
-<p align="center">
-  <img src="packaging/icon.png" width="140" alt="DotAbyss Agent">
-</p>
-<h1 align="center">MaaDotAbyss</h1>
+# DotAbyss
 
-<p align="center">
-  ✨ ドットアビスX 小助手 ✨<br>
-  一键清日常 · 双版本深渊 · 可选的自定义任务
-</p>
+Windows 上的《ドットアビス》日常与深渊助手。八项日常按固定流程执行，两版深渊分别设置目标、配额和战斗策略。界面使用 PySide6 和 Qt Quick，游戏操作均通过 DotAbyssBridge。
 
+![清日常页面](docs/ui/daily.png)
 
-<p align="center">
-  <img src="https://img.shields.io/badge/platform-Windows-blue" alt="Windows">
-  <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+">
-  <img src="https://img.shields.io/badge/LLM-OpenAI%20%E5%85%BC%E5%AE%B9-orange" alt="OpenAI 兼容">
-  <img src="https://img.shields.io/badge/license-AGPL--3.0-green" alt="AGPL-3.0">
-</p>
+## 开始使用
 
-> **⚡ 由 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 强力驱动！**
+1. 从 [Releases](../../releases) 下载 Windows 压缩包并解压。游戏需要 BepInEx 6，将 `DotAbyssBridge.dll` 放进游戏目录的 `BepInEx/plugins/DotAbyssBridge/`，启动游戏时加载。
+2. 在程序旁创建 `.local/game_dir.txt`，用一行填写游戏安装目录，也可以设置 `DOTABYSS_GAME_DIR`。工具优先读取该目录下的 `BepInEx/bridge.json`，再尝试本机默认端口 27124。
+3. 用 DMM Game Player 手动启动游戏，分辨率设为 1280 × 720。打开 `DotAbyssAgent.exe`，检查左下角的连接状态。可在「设置」里重新检测。
+4. **清日常**时停在游戏主页并关闭公告。首次打开默认全选，单击一行可勾选或取消，迎击战策略在该行右侧。点「开始执行」只跑勾选项。**打深渊**时先打开任一深渊主页或对应版本的地图。
 
----
+任务运行时能看到游戏预览、进度和日志。切换工具页面不会中断当前任务，可以从带绿点的入口返回。一个窗口及其控制接口共用同一执行线程，停止后不会再发送新的游戏输入。已送到游戏的操作和战斗仍可能继续。
 
-**玩家首次体验 DotAbyss Agent！被吓到眩晕瘫坐，那一刻就像看到原子弹爆炸**
+> 本工具与游戏官方无关。自动化有账号风险。深渊会消耗入场券、局内货币和钥匙，请先检查队伍、背包容量与游戏中的自动分解设置。遇到未识别的画面，请在「运行记录」里查看原因后手动接管。
 
-<p align="center">
-  <img src="packaging/dizzy.png" width="520" alt="眩晕瘫坐">
-</p>
+## 从旧版升级
 
-刚刚，玩家曝光了 DotAbyss Agent 的使用初体验。AI 把每日任务清完的效率让他瘫坐在椅子上，那一刻，“自己毫无用处”的想法，从未如此强烈。此外，他宣称要为每个玩家免费提供全自动的每日任务，另外还有个乌托邦设想——未来从日常里解放出来的 80 亿小时，会分给全部 80 亿地球人。
+退出旧工具后替换程序，**保留原有 `.local/`**。勾选、战斗策略、深渊参数、模型配置与用量沿用本地文件。首次读取旧合并配置时，根据有无检查点把参数分给对应版本。清空日常勾选后重启仍会保持空选。
 
----
+四枚识别用图标已打进程序，运行时不再依赖 `tasks/`。教学、脚本生成、自定义任务和 MAA 前台控制已退出。新版不执行或改写外置剧本、知识卡和旧 `.local/runs/`。仍需这些功能时请单独保留旧工具及原文件。请勿同时运行两套工具。
 
-也许是首个服务于小黄油的MAA？
-
-个人自用的 Windows 游戏助手。清日常直接读取游戏界面，按固定步骤执行，无需模型或 API Key。
-
-## ✨ 功能一览
-
-- 📋 **清日常** 支持运行全部或勾选部分任务。每项完成后复查实际次数和领奖状态，遇到未知确认框会停下。
-- ⚔️ **迎击战** 可选崩坏连打或自动战斗。普通势力关卡和探索队首次挑战会开启游戏 AUTO。
-- 🃏 **酒馆营业** 沿用已配置的阵容，比较手牌与员工提案的预览，争取让九个房间都达到 Great。
-- 💬 **自定义任务** 通过教学模式录制自己的流程，单独管理识图剧本、锚点和知识卡。
-- 🗺️ **双深渊入口** —— 刷新版支持 30 层、同名代码升级和金色装备袋。旧版保留检查点和持码配额。两个入口独立保存配置，都能接手同版地图。
-- 🌉 **后台操作** 清日常和两版深渊都需要 DotAbyssBridge。自定义任务可回退到 MAA 前台模式。
-- 🔌 **任意 OpenAI 兼容模型** —— GUI 里填 base_url + key 即用，模型名手动填或从 `/models` 自动发现；GLM、DeepSeek、本地 vLLM 随意切换（注意一定要支持多模态！！！）
-- 🛰️ **控制面** —— GUI 内嵌本地 HTTP 接口，CLI 可附着同一引擎：`status` / `run` / `stop` / `screenshot`，方便脚本联动
-- 📊 **大模型用量统计** —— 每次模型调用的输入/输出/缓存命中/推理 token 自动落盘（`.local/usage/`），GUI「用量」页按场景/模型/任务/时间多维度出图，CLI `ctl usage` 同样可查
-
-## 📖 使用须知
-
-> [!WARNING]
-> 游戏必须**人工**经 DMM Game Player 启动（需日本 IP）。工具绝不自动启动或重启游戏；遇到 403 网络错误会立刻停下等你处理。游戏窗口分辨率需 1280×720。
-
-## 🚀 快速开始
-
-**Release 版**
-
-1. 从 [Releases](../../releases) 下载 zip 解压
-2. 按下方说明安装 DotAbyssBridge，并把游戏安装路径写入 exe 旁的 `.local/game_dir.txt`，或设置环境变量 `DOTABYSS_GAME_DIR`。
-3. 人工启动游戏，进入主页，关闭活动公告等弹窗。
-4. 打开 `DotAbyssAgent.exe`，在「清日常」选择「运行全部」，或勾选项目后选择「运行勾选」。如需使用教学等模型功能，再到「模型」页单独配置。
-
-**源码运行**
-
-```bash
-pip install -r requirements.txt
-python run_gui.py          # 纯命令行用 python -m dotabyss_agent.cli
-```
-
-API key 等敏感文件一律放 `.local/`（已 gitignore），密钥永远不入仓库。
-
-> [!TIP]
-> **推荐搭配 [AbyssMod](https://github.com/anosu/AbyssMod) 使用**： Releases 里的
-> `AbyssMod.7z` 自带完整 BepInEx 结构，解压到游戏根目录即完成安装——省去手动装 BepInEx 的功夫，
-> 还附赠汉化。装好后把本项目的 `DotAbyssBridge.dll` 放进 `BepInEx/plugins/DotAbyssBridge/`，
-> 桥后端即刻生效：翻译归翻译、自动化归自动化，互不冲突，配合使用效果更佳。
-
-## 📋 清日常
+## 清日常
 
 日常页保存勾选项和迎击战策略到 `.local/daily_settings.json`。执行顺序固定，任务领奖放在最后。同名任务会去重，旧的 `claim_gifts_new` 仍可作为礼物箱的别名使用。
 
@@ -105,11 +51,11 @@ python -m dotabyss_agent.cli ctl stop
 
 独立命令的 `--strategy` 可设为 `auto` 或 `collapse`。GUI 运行时用 `ctl run` 共用同一引擎，默认沿用界面策略。当次指定的策略不会覆盖界面偏好。源码 CLI 依次查找仓库和 `dist/` 下的 `.local/ctl.json`。完全找不到时才独立执行，连接超时不会重发。点击停止后不会再发起新操作，已经开始的战斗和游戏已收到的操作仍可能继续。
 
-原有教学与任务编辑移到「自定义任务」。首次打开时从旧 `tasks/daily.yaml` 提取非内置任务到 `tasks/custom.yaml`，保留原文件。独立运行自建任务用 `python -m dotabyss_agent.cli custom <任务ID>`。内置日常与自定义任务分开运行，遇到异常会停在现场，无需配置模型兜底。
+## 两个深渊入口
 
-离线验证可运行 `python poc/daily_stability_test.py` 和 `python poc/daily_gui_test.py`。
+![刷新版深渊的可选参数](docs/ui/abyss.png)
 
-## 🗺️ 两个深渊入口
+图中为一组 30 层连打配置。首次打开刷新版默认选择 20 层和自动战斗。
 
 装好 DotAbyssBridge，游戏停在任一深渊主页。侧栏分别有「刷新版深渊」和「旧版深渊」。切换工具页面只查看参数，点击「开始探索」才会在游戏内核对并切换入口。已在地图时只能从对应版本接手，选错会停下。两个入口共用一个运行任务，同一时间只会启动一个。
 
@@ -117,7 +63,7 @@ python -m dotabyss_agent.cli ctl stop
 
 ### 战斗策略
 
-两个入口都可以在「停止」旁选择策略，分别保存。探索中也能切换，进入战斗后自动同步游戏里的 AUTO 开关，普通战斗、精英、Boss 和事件战斗都生效。
+两个入口分别保存战斗策略。探索中可在进度面板切换，进入战斗后自动同步游戏里的 AUTO 开关，普通战斗、精英、Boss 和事件战斗都生效。
 
 - **自动战斗**为默认选项，开启游戏的 AUTO。
 - **崩坏连打**关闭 AUTO。请先给后排装备「崩坏」水晶。能量达到水晶标价、按钮可用且后排至少 3 人能参与时，点中间的水晶。填充、发光和异色图标都按每格 1 人计算。仅当满 10 点能量且连续 2 秒只有 2 人能参与、按钮可点时，允许两人保底。人数或能量变化、暂停和切换 AUTO 都会重置等待。预览里再次核对名称和人数，符合条件才点中央释放。技能动画结束后继续检查。
@@ -154,46 +100,42 @@ python poc/abyss_run.py --mode refresh --target 20 --quota safe:6,rush:3 --battl
 python poc/abyss_run.py --mode classic --start-floor 90 --target 150 --max-rooms 99
 ```
 
-省略 `--mode` 默认使用刷新版，`--battle-strategy` 可选 `auto`（默认）或 `collapse`。追加 `--takeover` 可在目标续行点接管。离线检查可运行 `python poc/abyss_modes_test.py`、`python poc/abyss_modes_gui_test.py`、`python poc/abyss_event_test.py`、`python poc/abyss_route_test.py`、`python poc/abyss_battle_test.py` 和 `python poc/abyss_send_test.py`。
+省略 `--mode` 默认使用刷新版。`--battle-strategy` 可选 `auto`（默认）或 `collapse`。追加 `--takeover` 可在目标续行点接管。此命令是独立进程，执行前请先停止其他游戏任务。
 
-## 🛠️ 构建
+## 模型、记录和本地数据
 
-```bash
-pip install -r requirements.txt pyinstaller
-pyinstaller --onefile --windowed --noconfirm --name DotAbyssAgent ^
-  --icon build/icon.ico --add-data "packaging/icon.png;." ^
-  --collect-all qfluentwidgets --collect-all maa --exclude-module matplotlib ^
-  run_gui.py
+日常和双深渊都能完全使用本地规则。需要模型复核时，在「设置 → 模型服务」添加兼容 OpenAI 的服务，再到对应的「深渊 → 更多设置」选择该服务。选择首选服务不会自动开启模型调用。模型可能收到代码或事件的游戏截图并产生费用。允许模型在卡住时点击按钮或跳过浮层需要单独勾选，默认关闭。命令行使用 `--provider 名称` 选择服务，另加 `--allow-rescue` 才允许尝试操作。
+
+配置和日志默认位于程序旁（源码运行时为仓库根目录）的 `.local/`，可通过 `DOTABYSS_LOCAL_DIR` 重定向。不要公开该目录。
+
+| 文件 | 用途 |
+| --- | --- |
+| `daily_settings.json`、`abyss_*_params.json` | 日常和两个深渊入口各自的设置 |
+| `providers.json`、密钥文件 | 服务地址、模型和本地明文密钥或文件引用。编辑时密钥留空会保留原值，换服务地址须重填 |
+| `run_history.json` | 最近 30 次界面或 `ctl` 运行，每次保留末尾 200 行。当前会话最新一次可看 1,200 行 |
+| `usage/` | 调用统计，支持按模型、用途、日期和最近调用查看。旧用量也可查看 |
+| `ctl.json` | GUI 在本机开放的端口、进程号和访问凭证。正常退出时移除 |
+
+命令行可用 `python -m dotabyss_agent.cli ctl logs --tail 100` 查看日志，用 `ctl usage --days 7` 查看统计。界面预览只在内存中保留一帧，显式使用 `ctl screenshot` 时才会把本次截图保存到文件。实验工具可能另存现场样本。
+
+## 开发和打包
+
+在 Windows 的 PowerShell 中，使用 64 位 Python 3.10 或更高版本。以下命令从仓库根目录执行。只运行程序可把依赖文件换成根目录的 `requirements.txt`。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r packaging/requirements-build.txt
+.\.venv\Scripts\python.exe -B tests/run.py
+.\.venv\Scripts\python.exe run_gui.py
+.\.venv\Scripts\python.exe packaging/build.py --version local
 ```
 
-桥插件（仅改了 `bridge/` 下 C# 时需要重新构建）：`dotnet build bridge/DotAbyssBridge -c Release`，
-GameDir 通过环境变量 `DOTABYSS_GAME_DIR` 或 `bridge/Directory.Build.props` 指向游戏目录。
-构建产物覆盖 `bridge/dist/DotAbyssBridge.dll`。
+- `dotabyss_agent/qml/` 存放页面、组件和主题。`desktop.py` 向界面提供快照、设置和预览，`engine.py` 管理单次运行、停止和记录。命令行控制服务直接使用引擎。
+- `tests/run.py` 逐一隔离执行离线测试，不需要游戏或真实模型。可传文件名中的关键词筛选，例如 `python -B tests/run.py qml engine`。界面交互测试使用离屏 Qt 窗口与模拟设备。
+- [实机工具](tools/README.md) 位于 `tools/`，其中部分会实际点击或消耗资源，不属于离线测试。公开的独立深渊命令仍在 `poc/abyss_run.py`。
+- 打包脚本在 `dist/` 中生成单文件程序，离线检查五个页面和识别素材后，再把程序、预构建桥、说明和许可证装入 ZIP。发布工作流先执行回归，再运行同一构建脚本。只在修改桥的 C# 源码时需要[重建桥插件](bridge/dist/README.md)。
+- [历史调研](docs/research/README.md) 记录早期尝试。当前安装、运行和命令以本页为准。
 
-## 💡 注意事项
+## 许可与致谢
 
-- 深渊探索会消耗入场券、局内深渊币和宝箱钥匙。日常任务的付费补充确认仍会拒绝。
-- `.local/` 是运行时数据目录（密钥、截图、运行记录、providers 配置），更新时同时保留它和自建的 `tasks/` 内容
-- `.local/evolution.json` 保存自定义任务的演进记录；候选程序位于 `tasks/flows/`，可以直接审阅和版本管理
-- 桥 DLL 找不到游戏窗口时确认游戏确实由 DMM Player 启动；只有自定义任务支持回退到 MAA
-
-## ⚠️ 免责声明
-
-> [!CAUTION]
->
-> - 本项目是第三方模拟交互工具，不修改任何游戏数据，仅供个人学习与日常自动化使用
-> - 使用自动化工具存在账号被封禁的风险，请自行评估、后果自负
-> - 与游戏官方无关，请勿用于商业用途
-
-## 🧾 开源许可
-
-本项目以 [AGPL-3.0](LICENSE) 协议开源——与 MAA 生态保持一致：发布的 exe 打包了 AGPL-3.0 的
-MaaFramework 与 GPL-3.0 的 PyQt-Fluent-Widgets，按协议要求整体以 AGPL-3.0 发布。
-
-## ❤️ 鸣谢
-
-- [MaaFramework](https://github.com/MaaXYZ/MaaFramework) — 设备层（Win32 控制器与截图）
-- [BepInEx](https://github.com/BepInEx/BepInEx) — 桥后端宿主
-- [AbyssMod](https://github.com/anosu/AbyssMod) — 优秀的社区整合 Mod，推荐与本项目搭配使用
-- [PyQt-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets) — GUI 界面
-- [openai-python](https://github.com/openai/openai-python) — LLM 客户端
+本项目沿用 [AGPL-3.0](LICENSE)。感谢 [BepInEx](https://github.com/BepInEx/BepInEx)、[Qt for Python](https://doc.qt.io/qtforpython-6/)、[OpenCV](https://github.com/opencv/opencv) 和 [openai-python](https://github.com/openai/openai-python)。早期版本使用过 MaaFramework 和 PyQt-Fluent-Widgets。

@@ -205,10 +205,7 @@ def hud_from_tree(tree: dict) -> dict:
 
 
 def read_candidates(device, current_floor: int | None = None, log=print) -> list[Candidate]:
-    """桥直读当前可进入的房间（Candidate 列表，按视口内优先排序）。
-
-    非 BridgeDevice（无 ui_tree）由调用方走模板匹配兜底（abyss.read_candidates_anchors）。
-    """
+    """桥直读当前可进入的房间，优先返回视口内的候选。"""
     tree = device.ui_tree(canvas="MapCanvas", max_nodes=30000)
     data = read_map(tree)
     cands, memo = [], {}

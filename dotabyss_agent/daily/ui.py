@@ -8,6 +8,7 @@ from typing import Callable
 
 from ..abyss_battle import BattleStrategy
 from ..device_bridge import BridgeError
+from ..ui_tree import loading
 
 
 class DailyError(RuntimeError):
@@ -82,8 +83,7 @@ class Screen:
         self.canvases = {n["name"]: n for n in tree.get("canvases", ()) if n.get("active", True)}
         self.ui = self.canvases.get("UICanvas", {})
         self.front = self.canvases.get("Front", {})
-        self.busy = (sum(1 for _ in walk(self.canvases.get("Transition", {}))) > 5
-                     or bool(named(self.front, "Loading(Clone)")))
+        self.busy = loading(tree)
         # 扫荡结算时详情、确认、奖励三层可能同时存在，永远只允许点最上面一层。
         self.popups = [n for root in children(find(self.front, "PopupService"))
                        for n in children(root) if n["name"].endswith("(Clone)")]

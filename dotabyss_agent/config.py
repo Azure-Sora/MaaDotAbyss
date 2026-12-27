@@ -4,14 +4,12 @@ import sys
 from pathlib import Path
 
 if getattr(sys, "frozen", False):
-    # PyInstaller exe：tasks/.local 跟 exe 走（更新覆盖 exe 不丢配置），代码资源在解包目录
+    # PyInstaller exe：用户配置跟 exe 走（更新覆盖 exe 不丢配置），代码资源在解包目录
     ROOT = Path(sys.executable).resolve().parent
 else:
     ROOT = Path(__file__).resolve().parent.parent
-LOCAL_DIR = ROOT / ".local"          # 密钥、运行产物（gitignore）
-TASKS_DIR = ROOT / "tasks"
-KNOWLEDGE_DIR = TASKS_DIR / "knowledge"
-RUNS_DIR = LOCAL_DIR / "runs"
+LOCAL_DIR = Path(os.environ.get("DOTABYSS_LOCAL_DIR") or ROOT / ".local")
+ASSETS = Path(__file__).resolve().parent / "assets"
 
 # 游戏安装目录（BepInEx 桥发现文件所在地）：env DOTABYSS_GAME_DIR 优先，
 # 其次 .local/game_dir.txt；本机路径不入仓库
@@ -22,16 +20,13 @@ if not _game_dir:
         _game_dir = _gd_file.read_text(encoding="utf-8-sig").strip()
 GAME_DIR = Path(_game_dir) if _game_dir else None
 
-GAME_TITLE = "ドットアビスX"
-WINDOW_SIZE = (1280, 720)
-
 MIMO_BASE_URL = "https://api.xiaomimimo.com/v1"
 MIMO_MODEL = "mimo-v2.5"
 MIMO_KEY_PATH = LOCAL_DIR / "mimokey.txt"
 MAX_COMPLETION_TOKENS = 4096         # MiMo 是推理模型，太小会被 reasoning 耗尽
 
 # 多模型供给：仅作 modelstore 的首次播种种子；真实配置在 .local/providers.json，
-# 增删改走 GUI「模型」页（或直接改那个文件）
+# 增删改走「设置 → 模型服务」（或直接改那个文件）
 PROVIDERS = {
     "mimo": {
         "base_url": MIMO_BASE_URL,
@@ -44,12 +39,4 @@ PROVIDERS = {
         "key_path": LOCAL_DIR / "glmkey.txt",
     },
 }
-ACTIVE_PROVIDER = "glm"              # 当前主力
-
-MAX_STEPS_DEFAULT = 30
-HISTORY_KEEP = 8                     # 步历史只保留最近 N 条（上下文裁剪）
-
-# run 产物（runs/ 下的截图是运行日志，不是资产；锚点资产在 tasks/flows/anchors）
-RUN_JPEG_QUALITY = 85                # 日志截图 JPEG 质量：1.6MB PNG → ~0.2MB
-RUN_RETENTION_DAYS = 10              # 超龄 run 目录整删
-RUN_MAX_BYTES = 300 * 1024 * 1024    # runs/ 总量上限，超限从最旧淘汰
+ACTIVE_PROVIDER = "glm"              # 初始首选服务，不会自动开启深渊识别

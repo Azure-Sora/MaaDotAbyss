@@ -8,7 +8,6 @@ from .abyss_battle import BattleError, BattleStrategy
 from .daily import expedition, forces, intercept, navigation, rewards, shop, tavern
 from .daily.ui import DailyError, Session, Stopped
 from .device_bridge import BridgeDevice, BridgeError
-from .execution import safe_callback
 
 
 @dataclass(frozen=True)
@@ -48,15 +47,23 @@ def select(task_ids):
     return [t for t in TASKS if t.id in ids]
 
 
+def notify(callback, event, log):
+    if callback is not None:
+        try:
+            callback(event)
+        except Exception as exc:
+            log(f"日常进度通知失败 · {exc}")
+
+
 def run_selected(task_ids, *, strategy=BattleStrategy.COLLAPSE, log=print, stop_event=None,
-                 event_cb=None, frame_cb=None, _device=None):
+                 event_cb=None, _device=None):
     tasks = select(task_ids)
     ctx = Session(_device, log, stop_event, BattleStrategy(strategy))
     results = []
     for i, task in enumerate(tasks):
         before = ctx.steps
         log(f"[{i+1}/{len(tasks)}] {task.name}")
-        safe_callback(event_cb, {"type": "start", "task": task.id}, log=log, label="日常进度")
+        notify(event_cb, {"type": "start", "task": task.id}, log)
         try:
             ctx.check()
             if ctx.device is None:
@@ -77,12 +84,7 @@ def run_selected(task_ids, *, strategy=BattleStrategy.COLLAPSE, log=print, stop_
         result = dict(task=task.id, status=status, steps=ctx.steps-before, detail=detail)
         results.append(result)
         log(f"[{task.name}] {detail}")
-        safe_callback(event_cb, {"type": "result", **result}, log=log, label="日常结果")
-        if frame_cb and ctx.device is not None and status == "done":
-            try:
-                frame_cb(ctx.device.screenshot())
-            except Exception as exc:
-                log(f"预览不可用 · {exc}")
+        notify(event_cb, {"type": "result", **result}, log)
         if status != "done":
             break
     return results

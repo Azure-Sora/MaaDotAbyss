@@ -6,14 +6,12 @@
   {port, pid, token} 写 .local/ctl.json，宿主退出时删除。
 - 客户端 ctl_request() 读发现文件发请求；引擎未运行返回 (False, {"error":
   "no-engine"})，由调用方决定回退策略（CLI 的 run 回退独立直跑）。
-- 本模块不感知 Qt：handler 在 HTTP 线程执行，涉及 GUI 控件的操作由宿主自行
-  marshal（gui.call_in_gui 经 RunSignals.ctl_call 投递）。
+- 各个操作直接调用运行引擎，不访问 QML 控件。
 """
 import json
 import os
 import secrets
 import threading
-from collections import deque  # noqa: F401  (宿主侧日志缓冲用，放这里仅为文档一致性)
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import urllib.error
@@ -58,9 +56,8 @@ class ControlServer:
         threading.Thread(
             target=self._http.serve_forever, name="ctl-server", daemon=True
         ).start()
-        CTL_FILE.write_text(
-            json.dumps({"port": port, "pid": os.getpid(), "token": self._token})
-        )
+        from .settings import write_json
+        write_json(CTL_FILE, {"port": port, "pid": os.getpid(), "token": self._token})
         return port
 
     def shutdown(self) -> None:
@@ -69,8 +66,9 @@ class ControlServer:
             self._http.server_close()
             self._http = None
         try:
-            CTL_FILE.unlink()
-        except FileNotFoundError:
+            if json.loads(CTL_FILE.read_text(encoding="utf-8")).get("token") == self._token:
+                CTL_FILE.unlink()
+        except (OSError, ValueError):
             pass
 
     # ---- HTTP 层 -------------------------------------------------------
@@ -93,15 +91,19 @@ class ControlServer:
                 if self.headers.get("X-Ctl-Token") != srv._token:
                     self._json(403, {"ok": False, "error": "token 不匹配（发现文件已过期？）"})
                     return
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                    if not 0 <= length <= 1_048_576:
+                        raise ValueError
+                    params = json.loads(self.rfile.read(length) or b"{}")
+                    if not isinstance(params, dict):
+                        raise ValueError
+                except ValueError:
+                    self._json(400, {"ok": False, "error": "JSON 解析失败"})
+                    return
                 fn = srv._routes.get(name)
                 if fn is None:
                     self._json(404, {"ok": False, "error": f"未知命令: {name}"})
-                    return
-                try:
-                    length = int(self.headers.get("Content-Length") or 0)
-                    params = json.loads(self.rfile.read(length) or b"{}")
-                except json.JSONDecodeError:
-                    self._json(400, {"ok": False, "error": "JSON 解析失败"})
                     return
                 try:
                     self._json(200, {"ok": True, **(fn(params) or {})})
@@ -148,7 +150,61 @@ def ctl_request(cmd: str, params: dict | None = None, timeout: float = 15.0) -> 
             data = {"error": f"HTTP {e.code}"}
         return bool(data.get("ok")), data
     except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
-        return False, {"error": f"no-engine ({e.__class__.__name__})"}
+        return False, {"error": f"请求中断（{type(e).__name__}），请检查工具状态，勿重复启动"}
     except json.JSONDecodeError:
-        return False, {"error": "no-engine (响应非 JSON)"}
+        return False, {"error": "引擎响应非 JSON"}
     return bool(data.get("ok")), data
+
+
+class EngineCommands:
+    """兼容 ctl 命令。引擎本身负责串行化，无需在 GUI 线程同步等待。"""
+
+    def __init__(self, engine, request_quit):
+        self.engine = engine
+        self.request_quit = request_quit
+
+    def routes(self):
+        from . import runner
+        return {
+            "status": lambda _: dict(self.engine.status(), pid=os.getpid()),
+            "tasks": lambda _: {"tasks": runner.load_tasks()},
+            "run": self.run,
+            "stop": lambda _: {"stopping": self.engine.stop()},
+            "screenshot": self.screenshot,
+            "logs": lambda p: {"lines": self.engine.logs(tail=int(p.get("tail", 50)))},
+            "usage": self.usage_stats,
+            "quit": self.quit,
+        }
+
+    def run(self, params):
+        from . import runner
+        from .engine import Busy
+        ids = [t.id for t in runner.TASKS] if params.get("all") else params.get("task_ids")
+        if not isinstance(ids, list):
+            raise CtlError("请选择日常任务")
+        try:
+            return self.engine.start_daily(ids, params.get("strategy"))
+        except (Busy, TypeError, ValueError) as exc:
+            raise CtlError(str(exc)) from exc
+
+    def screenshot(self, params):
+        import time
+        from .device_bridge import BridgeDevice, BridgeError
+        try:
+            img = BridgeDevice().screenshot()
+        except BridgeError as exc:
+            raise CtlError(str(exc)) from exc
+        dest = params.get("out") or SHOTS_DIR / time.strftime("shot_%Y%m%d_%H%M%S.png")
+        return {"path": save_frame(img, dest), "width": int(img.shape[1]), "height": int(img.shape[0])}
+
+    @staticmethod
+    def usage_stats(params):
+        from . import usage
+        days = int(params.get("days", 30) or 0)
+        return usage.aggregate(days if days > 0 else None)
+
+    def quit(self, _):
+        if self.engine.status()["running"]:
+            raise CtlError("有任务运行中，请先停止")
+        self.request_quit()
+        return {"quitting": True}

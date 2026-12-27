@@ -11,7 +11,7 @@ from dotabyss_agent.abyss import prepare_run, run_to_floor  # noqa: E402
 from dotabyss_agent.abyss_battle import BattleStrategy  # noqa: E402
 from dotabyss_agent.abyss_modes import AbyssMode  # noqa: E402
 from dotabyss_agent.abyss_plan import COLORS  # noqa: E402
-from dotabyss_agent.brain import Brain  # noqa: E402
+from dotabyss_agent.engine import optional_brain  # noqa: E402
 from dotabyss_agent.device_bridge import BridgeDevice  # noqa: E402
 
 
@@ -25,7 +25,8 @@ def parse_args(argv=None, *, event_probe=False):
     ap.add_argument("--quota", default="safe:6,rush:3", help="旧版按数量，刷新版按总等级")
     ap.add_argument("--target", type=int, help="刷新版 10/20/30，旧版 1–200")
     ap.add_argument("--start-floor", type=int, help="旧版可选 1 或 10–100 的整十层")
-    ap.add_argument("--provider", default="glm")
+    ap.add_argument("--provider", default="", help="可选，使用已配置的模型复核代码和事件")
+    ap.add_argument("--allow-rescue", action="store_true", help="允许模型在卡房时尝试关闭浮层")
     ap.add_argument("--max-rooms", type=int, default=12 if event_probe else 30, help="本次房间上限")
     if not event_probe:
         ap.add_argument("--battle-strategy", choices=[s.value for s in BattleStrategy], default="auto",
@@ -34,6 +35,8 @@ def parse_args(argv=None, *, event_probe=False):
     args = ap.parse_args(argv)
     if event_probe and args.action == "continue" and not args.title:
         ap.error("请用 --title 指定要选择的选项")
+    if args.allow_rescue and not args.provider:
+        ap.error("--allow-rescue 需要 --provider")
     args.mode = AbyssMode(args.mode)
     classic = args.mode is AbyssMode.CLASSIC
     if args.target is None:
@@ -58,12 +61,7 @@ def parse_args(argv=None, *, event_probe=False):
 
 def main():
     args = parse_args()
-    try:
-        brain = Brain(provider=args.provider)
-        brain.task_ctx = args.mode.task_id
-    except Exception as exc:
-        print(f"[深渊] 模型未就绪（{type(exc).__name__}），仅使用本地识别")
-        brain = None
+    brain = optional_brain(args.provider, args.allow_rescue, args.mode.task_id)
     d = BridgeDevice()
     led = prepare_run(d, args.mode, args.start_floor, args.target, args.quota)
     r = run_to_floor(d, led, brain=brain, max_rooms=args.max_rooms, log=print,

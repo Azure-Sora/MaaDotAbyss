@@ -2,7 +2,7 @@
 
 埋点在 brain.Brain._chat（全项目唯一 chat 出口）：每次调用（成功或失败）追加一行
 JSON 到 .local/usage/YYYYMMDD.jsonl（一天一文件，gitignore，不入库）。
-聚合结果供 GUI「用量」页与控制面 usage 命令共用，本模块不依赖 Qt/openai。
+聚合结果供设置中的模型用量与控制面 usage 命令共用，本模块不依赖 Qt/openai。
 
 字段：ts / scene / provider / model / task / ok / prompt_tokens /
 completion_tokens / cached_tokens / reasoning_tokens / total_tokens /
@@ -13,7 +13,6 @@ import json
 import threading
 from collections import defaultdict
 from datetime import date, datetime, timedelta
-from pathlib import Path
 
 from .config import LOCAL_DIR
 
@@ -32,6 +31,7 @@ SCENE_ZH = {
     "knowledge_card": "知识卡沉淀",
     "prompt_merge": "补充情报改稿",
     "precondition": "前置条件检查",
+    "abyss_event": "事件复核",
     "abyss_code": "深渊代码定色",
     "abyss_rescue": "深渊兜底自救",
     "flow_compile": "剧本编译选步",
@@ -95,14 +95,17 @@ def load_entries(days: int | None = 30) -> list[dict]:
     for f in files:
         try:
             lines = f.read_text(encoding="utf-8").splitlines()
-        except OSError:
+        except (OSError, UnicodeError):
             continue
         for line in lines:
             try:
                 e = json.loads(line)
-                if isinstance(e, dict) and e.get("ts"):
+                if not isinstance(e, dict) or not isinstance(e.get("ts"), str):
+                    continue
+                datetime.fromisoformat(e["ts"])
+                if all(isinstance(e.get(k), (str, type(None))) for k in ("task", "provider", "model", "scene")):
                     entries.append(e)
-            except json.JSONDecodeError:
+            except ValueError:
                 continue            # 半行/坏行跳过，不影响其余
     entries.sort(key=lambda e: e.get("ts", ""))
     return entries

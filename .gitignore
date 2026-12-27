@@ -1,4 +1,5 @@
 .local
+.venv/
 _refs/
 *.pyc
 __pycache__/
@@ -14,6 +15,7 @@ bridge/Directory.Build.props
 /build/
 /dist/
 *.spec
+!packaging/windows.spec
 
 # CodeGraph 本地索引
 .codegraph/

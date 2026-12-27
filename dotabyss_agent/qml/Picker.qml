@@ -1,0 +1,77 @@
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+
+ComboBox {
+    id: control
+    implicitWidth: 154
+    implicitHeight: 35
+    hoverEnabled: true
+    focusPolicy: Qt.StrongFocus
+    leftPadding: 13
+    rightPadding: 32
+    opacity: enabled ? 1 : 0.5
+    wheelEnabled: false
+    indicator: Glyph {
+        x: control.width - width - 11
+        anchors.verticalCenter: parent.verticalCenter
+        name: "down"
+        size: 16
+        rotation: control.down ? 180 : 0
+        color: Theme.text
+    }
+    contentItem: LabelText {
+        text: control.displayText
+        color: Theme.strong
+        font.pixelSize: 13
+    }
+    background: Rectangle {
+        radius: 7
+        color: control.hovered ? "#303945" : Theme.raised
+        border.color: control.visualFocus || control.down ? Theme.mint : "#394350"
+    }
+    delegate: ItemDelegate {
+        id: row
+        required property int index
+        width: ListView.view ? ListView.view.width : 0
+        height: 35
+        leftPadding: 12
+        rightPadding: 26
+        highlighted: control.highlightedIndex === index
+        contentItem: LabelText {
+            text: control.textAt(row.index)
+            color: row.index === control.currentIndex ? Theme.mint : Theme.strong
+            font.pixelSize: 13
+        }
+        background: Rectangle {
+            radius: 5
+            color: row.highlighted || row.hovered ? "#333f4e" : "transparent"
+            Glyph {
+                anchors.right: parent.right
+                anchors.rightMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                visible: row.index === control.currentIndex
+                name: "check"
+                size: 15
+                color: Theme.mint
+            }
+        }
+    }
+    popup: Popup {
+        y: control.height + 4
+        width: control.width
+        margins: 8
+        padding: 5
+        implicitHeight: Math.min(contentItem.implicitHeight, 270) + 2 * padding
+        contentItem: ListView {
+            clip: true
+            implicitHeight: contentHeight
+            model: control.popup.visible ? control.delegateModel : null
+            currentIndex: control.highlightedIndex
+            highlightMoveDuration: 0
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollIndicator.vertical: ScrollIndicator {}
+        }
+        background: Rectangle { color: "#232b35"; radius: 9; border.color: "#43505f" }
+    }
+}

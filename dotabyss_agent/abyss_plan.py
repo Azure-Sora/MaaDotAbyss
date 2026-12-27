@@ -28,12 +28,12 @@ Route = tuple[str, ...]
 
 @dataclass
 class Candidate:
-    """地图上一个可进入的房间（UI 直读 enterable / 箭头模板兜底）。"""
+    """地图上一个可进入的房间（地图节点的 enterable 标记）。"""
     type: str      # elite/battle/boss/heal/event/shop/treasure
     x: int
     y: int
     floor: int
-    visible: bool = True   # 屏内可见；False=视口外（桥可按路径直点，模板兜底不可）
+    visible: bool = True   # 屏内可见；False=视口外（需要横移或通过路径进入）
     btn_path: str | None = None
     exits: tuple[str, ...] = ()  # 沿可见道路推断的下一层房型，未知留空
     routes: tuple[Route, ...] = ()  # 从本房出去的各条路线，不含本房，最远到下一位 Boss

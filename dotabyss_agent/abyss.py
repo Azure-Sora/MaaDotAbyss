@@ -7,7 +7,6 @@ import json
 import re
 import time
 from dataclasses import dataclass
-from pathlib import Path
 
 import cv2
 import numpy as np
@@ -15,81 +14,9 @@ import numpy as np
 from .abyss_battle import BattleError, BattleStrategy, StrategySource, play_battle
 from .abyss_modes import AbyssMode, Ledger
 from .abyss_plan import Candidate, FINAL_FLOOR, GOLD_BAG_PRICE, Route, pick_debuff
-from .abyss_ui import VIEW_H, VIEW_W, _walk_path, hud_from_tree, shop_routes
-from .config import TASKS_DIR
-from .flow import match_anchor
-
-ABYSS_ANCHORS = TASKS_DIR / "flows" / "anchors" / "abyss"
-
-ROOM_LABELS = {   # 地图标签模板 → 规划器房间类型
-    "label_battle.png": "battle",
-    "label_elite.png": "elite",
-    "label_boss.png": "boss",
-    "label_heal.png": "heal",
-    "label_event.png": "event",
-    "label_shop.png": "shop",
-    "label_treasure.png": "treasure",
-}
-LABEL_THRESHOLD = 0.80
-CHEVRON_THRESHOLD = 0.75
-
-
-def _anchor(name: str) -> np.ndarray:
-    img = cv2.imread(str(ABYSS_ANCHORS / name), cv2.IMREAD_COLOR)
-    if img is None:
-        raise RuntimeError(f"缺少深渊锚点素材: {ABYSS_ANCHORS / name}（先跑 poc/crop_abyss_anchors.py）")
-    return img
-
-
-def read_candidates(device, current_floor: int | None = None, log=print) -> list[Candidate]:
-    """识别当前可进入的候选房间。桥后端=UI 直读（首选，屏外候选也可见）；
-    MAA 后端=箭头/标签模板匹配兜底（仅视口内）。"""
-    if hasattr(device, "ui_tree"):
-        from .abyss_ui import read_candidates as ui_read
-        return ui_read(device, current_floor=current_floor, log=log)
-    return read_candidates_anchors(device, log=log)
-
-
-def read_candidates_anchors(device, log=print) -> list[Candidate]:
-    """模板匹配兜底：箭头定位 + 就近标签分类（仅视口内候选）。"""
-    frame = device.screenshot()
-    chev = _anchor("chevron.png")
-    labels = {name: _anchor(name) for name in ROOM_LABELS}
-
-    # 箭头可能同时出现多个：遍历匹配热点（简易多命中：抑制邻域后取前 4）
-    res = cv2.matchTemplate(frame, chev, cv2.TM_CCOEFF_NORMED)
-    ys, xs = np.where(res >= CHEVRON_THRESHOLD)
-    points: list[tuple[int, int]] = []
-    for x, y in sorted(zip(xs.tolist(), ys.tolist()), key=lambda p: -res[p[1], p[0]]):
-        if all(abs(x - px) > 60 or abs(y - py) > 60 for px, py in points):
-            points.append((x, y))
-        if len(points) >= 4:
-            break
-
-    cands: list[Candidate] = []
-    for x, y in points:
-        cx, cy = x + chev.shape[1] // 2, y + chev.shape[0] // 2
-        rtype = "battle"  # 未知兜底
-        best_d = 150
-        for lname, limg in labels.items():
-            lres = cv2.matchTemplate(frame, limg, cv2.TM_CCOEFF_NORMED)
-            _ys, _xs = np.where(lres >= LABEL_THRESHOLD)
-            for lx, ly in zip(_xs.tolist(), _ys.tolist()):
-                d = abs((lx + limg.shape[1] // 2) - cx) + (ly + limg.shape[0] // 2 - cy)
-                if 0 < d < best_d:
-                    best_d = d
-                    rtype = ROOM_LABELS[lname]
-        cands.append(Candidate(rtype, cx, cy, floor=-1))
-        log(f"  候选: {rtype} @ ({cx},{cy})")
-    return cands
-
-
-def reveal_clipped_candidates(device) -> None:
-    """候选贴屏幕边缘时定向拖半屏补读（箭头检测数为 0 或贴边 x<80/x>1200 时调用）。"""
-    device.swipe(350, 400, 800, 400, duration_ms=500)  # 拖左半屏 → 镜头西移
-
-
-# ---- 房间解决（实机联调项，先立框架） ---------------------------------------
+from .abyss_ui import VIEW_H, VIEW_W, _walk_path, hud_from_tree, read_candidates, shop_routes
+from .config import ASSETS, LOCAL_DIR
+from .ui_tree import loading, observe_buttons, wait_transition_done, walk as _walk_active
 
 
 class AbyssStop(RuntimeError):
@@ -102,12 +29,7 @@ def _ready_tree(device, predicate, label, timeout=25.0, quiet=0.3):
     since = last = None
     while time.monotonic() < deadline:
         tree = device.ui_tree(max_nodes=30000)
-        busy = any(sum(on for _, on in _walk_active(c)) > 5
-                   for c in tree.get("canvases", []) if c["name"] == "Transition")
-        loading = any(on and n["name"] == "Loading(Clone)"
-                      for c in tree.get("canvases", []) if c["name"] == "Front"
-                      for n, on in _walk_active(c))
-        key = None if busy or loading else predicate(tree)
+        key = None if loading(tree) else predicate(tree)
         now = time.monotonic()
         if not key or key != last:
             since = now
@@ -447,7 +369,7 @@ def _overlay_close_btn(tree) -> str | None:
 
 
 # 覆盖层关闭解法记忆：{弹窗节点名: 完整按钮路径}。LLM 兜底成功后沉淀，下次直接重放。
-SHIMS_PATH = TASKS_DIR.parent / ".local" / "abyss_shims.json"
+SHIMS_PATH = LOCAL_DIR / "abyss_shims.json"
 
 
 def _load_shims() -> dict:
@@ -488,7 +410,6 @@ def _skip_overlay_by_corner(device, log=print) -> bool:
     跳过前留 1.2s 生成窗再复查：跳过瞬间正是下一个代码弹窗的挂出时刻，抢跳会让
     它带着冻结的开场动画出生（僵尸弹窗，ZOMBIE_POPUP_MSG）。发现弹窗即放弃跳过，
     交回调用方循环先处理弹窗。"""
-    from .macros import wait_transition_done
     time.sleep(1.2)
     if _code_popup_on_screen(device):
         log("  左上角跳过前发现代码弹窗挂出，改为先处理弹窗")
@@ -811,8 +732,8 @@ def _classify_codes_vision(device, options, brain, log=print) -> None:
             log(f"  视觉定色失败 {o['name']}: {e.__class__.__name__}")
 
 
-# 主图标模板定色：tasks/flows/anchors/abyss/code_icons/<色系>.png（图鉴收集脚本沉淀）。
-CODE_ICON_DIR = ABYSS_ANCHORS / "code_icons"
+# 仅用截图识别代码的主图标，房间始终通过桥读取。
+CODE_ICON_DIR = ASSETS / "code_icons"
 MATCH_SCALE_MIN, MATCH_SCALE_MAX, MATCH_SCALE_STEP = 0.8, 2.1, 0.1
 CODE_MATCH_THRESHOLD = 0.75   # 实测同系 0.90+、异系 ≤0.42（含跨渲染尺度）
 _TPL_CACHE: dict[str, "np.ndarray"] = {}
@@ -821,7 +742,7 @@ _TPL_CACHE: dict[str, "np.ndarray"] = {}
 def _code_templates() -> dict:
     if not _TPL_CACHE:
         for p in CODE_ICON_DIR.glob("*.png"):
-            img = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
+            img = cv2.imdecode(np.frombuffer(p.read_bytes(), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
             if img is not None:
                 _TPL_CACHE[p.stem] = img
     return _TPL_CACHE
@@ -1918,14 +1839,6 @@ def _press_recenter(device, log=print) -> None:
 # ---- 入场流（NetherTop → 深渊地图，实测 2026-08-30） --------------------------------
 
 
-def _walk_active(node, inherited: bool = True):
-    """(node, activeInHierarchy)：桥导出的 active 只是 activeSelf，祖先关掉也算不可见。"""
-    act = inherited and bool(node.get("active", True))
-    yield node, act
-    for c in node.get("children", []):
-        yield from _walk_active(c, act)
-
-
 def _walk_active_tree(tree):
     for c in tree.get("canvases", []):
         yield from _walk_active(c)
@@ -2014,10 +1927,6 @@ def _click_stage_cell(device, node, floor: int, log=print) -> bool:
     cx, cy = (s[0] + s[2]) // 2, (s[1] + s[3]) // 2
     try:
         hit = device.click_ui(cx, cy)
-    except AttributeError:      # MAA 后端没有射线点击 → 真实点击兜底
-        device.tap(cx, cy)
-        log(f"  [检查点] 点击 {floor}F ({cx},{cy})")
-        return True
     except Exception as e:      # 无命中等：返回 False 让上层重试/继续下滑
         log(f"  [检查点] 点击 {floor}F ({cx},{cy}) 未命中: {e}")
         return False
@@ -2305,9 +2214,8 @@ def _llm_rescue(device, brain, situation: str, log=print, max_rounds: int = 4) -
     「失败叫模型、成功沉淀」闭环：解法写入 .local/abyss_shims.json（覆盖层名→关闭
     按钮路径），下次 _close_overlay/_result_step 直接重放——自动修复以参数级沉淀
     实现，不自动改 .py 代码（不可审不可回滚）。brain=None 时跳过。"""
-    if brain is None:
+    if brain is None or not getattr(brain, "allow_rescue", False):
         return False
-    from .macros import observe_buttons, wait_transition_done
     popup_click = None        # 序列里第一个 Popup_ 关闭点击（成功后沉淀为 shim）
     prev_sig: tuple | None = None
     for round_no in range(1, max_rounds + 1):
@@ -2342,6 +2250,8 @@ def _llm_rescue(device, brain, situation: str, log=print, max_rounds: int = 4) -
         log(f"  [兜底] 第{round_no}轮: {str(data.get('analysis', '?'))[:60]} → {action}")
         try:
             if action == "click_path":
+                if not path or not any(row.startswith(f"✓ {path}｜") for row in rows):
+                    raise RuntimeError("所选按钮未出现在可点击列表中")
                 if any(k in path for k in ("PullOut", "Retreat", "TutorialFocus",
                                            "Mask", "FrameButton", "NetherShop", "NetherChallenge",
                                            "ExploreContinue", "NetherParty", "NetherSkip")):
@@ -2515,7 +2425,9 @@ def run_to_floor(device, led: Ledger, brain=None, log=print,
                 # 就 Invoke，把界面点回 NetherTop 主页）——直接上报等重试。
                 log(f"  [异常] {e}——地图干净无浮层可关，自救无对象")
                 raise
-            log(f"  [异常] {e}——尝试 LLM 自救")
+            if not getattr(brain, "allow_rescue", False):
+                raise
+            log(f"  [异常] {e}，尝试关闭当前浮层")
             if not _llm_rescue(device, brain, f"进入/解决 {room.type} 房间", log=log):
                 raise
         rooms += 1

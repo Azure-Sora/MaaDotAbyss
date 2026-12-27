@@ -3,7 +3,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import navigation
-from .ui import DailyError, children, enabled, find, named, text, texts
+from .ui import DailyError, children, enabled, find, named, text
 
 TOP = "RootUI/UIGroup/Top"
 START = "Button_GameStart/Start"
