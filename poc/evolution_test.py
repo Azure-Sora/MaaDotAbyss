@@ -8,7 +8,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from dotabyss_agent import agent, runner
+from dotabyss_agent import agent, custom_runner as runner
 from dotabyss_agent.evolution import EvolutionLedger, analyze_record
 from dotabyss_agent.taskfile import update_task
 

@@ -5,7 +5,8 @@
       附着操作同一引擎，见 docs/research/13-控制面与BepInEx桥.md
 
 页面：
-- 任务：任务勾选、运行参数、启停控制、运行日志
+- 清日常：固定清单、迎击战策略、流程进度和日志
+- 自定义：教学任务管理、识图剧本和可选的模型执行
 - 刷新版深渊与旧版深渊分别配置，账本实时上屏
 - 监控：游戏画面实时预览 + LLM 决策流时间线（每步截图/动作/思考）
 
@@ -59,8 +60,9 @@ from .config import LOCAL_DIR, ROOT
 from .modelstore import discover_models, store
 from .control import CtlError, ControlServer, SHOTS_DIR, save_frame
 from .device import DeviceError
-from .runner import load_tasks, run_selected
-from .taskfile import TaskFileError, delete_task, reorder_tasks, update_task
+from . import runner
+from .daily_page import DailyPage
+from .taskfile import TaskFileError, delete_task, load_tasks, reorder_tasks, update_task
 from .usage_page import UsagePage
 
 PREVIEW_W, PREVIEW_H = 512, 288   # 1280x720 缩放
@@ -105,6 +107,14 @@ class RunState:
 
             self._device, self.backend = get_device()
         return self._device
+
+    def get_bridge(self):
+        # 每次开始日常都重新发现桥端口，兼容游戏重启。日常不使用前台点击。
+        from .device_bridge import BridgeDevice
+
+        bridge = BridgeDevice()
+        self._device, self.backend = bridge, "bridge"
+        return bridge
 
     def has_device(self) -> bool:
         return self._device is not None
@@ -423,10 +433,10 @@ class TaskEditDialog(MessageBoxBase):
         }
 
 
-class TaskPage(QWidget):
+class CustomTaskPage(QWidget):
     def __init__(self, state: RunState, monitor: MonitorPage, parent=None):
         super().__init__(parent)
-        self.setObjectName("taskPage")
+        self.setObjectName("customTaskPage")
         self.state = state
         self.monitor = monitor
         self._items: dict[str, QListWidgetItem] = {}
@@ -478,7 +488,7 @@ class TaskPage(QWidget):
             self._edit_btns.append(b)
             ops.addWidget(b)
         ops.addStretch(1)
-        ops.addWidget(CaptionLabel("改动直接写回 tasks/daily.yaml（保留注释与排版）"))
+        ops.addWidget(CaptionLabel("改动直接写回 tasks/custom.yaml（保留注释与排版）"))
         lv.addLayout(ops)
 
         log_card = CardWidget()
@@ -494,7 +504,7 @@ class TaskPage(QWidget):
         lay.setContentsMargins(24, 24, 24, 12)
         lay.setSpacing(10)
         head = QHBoxLayout()
-        head.addWidget(TitleLabel("任务"))
+        head.addWidget(TitleLabel("自定义任务"))
         head.addStretch(1)
         head.addWidget(self.status_label)
         lay.addLayout(head)
@@ -505,7 +515,7 @@ class TaskPage(QWidget):
         self.btn_all.clicked.connect(self._run_all)
         self.btn_sel.clicked.connect(self._run_checked)
         self.btn_stop.clicked.connect(self._stop)
-        state.sig.log.connect(self.log_box.append)
+        state.sig.log.connect(self._custom_log)
         state.sig.result.connect(self._on_result)
         state.sig.running.connect(self._on_running)
         state.sig.think.connect(self._on_thinking)
@@ -522,8 +532,21 @@ class TaskPage(QWidget):
         self.provider.addItems(names)
         self.provider.setCurrentText(cur if cur in names else store.active())
 
+    def _custom_log(self, line):
+        if self.state.mode == "task":
+            self.log_box.append(line)
+
     def _fill_tasks(self):
-        for t in load_tasks():
+        try:
+            tasks = load_tasks()
+        except Exception as exc:
+            self.status_label.setText(f"自定义清单加载失败 · {exc}")
+            return
+        if not tasks:
+            tip = QListWidgetItem("这里还没有自定义任务。可在「新建任务」中录制教学。")
+            tip.setFlags(Qt.NoItemFlags)
+            self.task_list.addItem(tip)
+        for t in tasks:
             mark = "  💡补充" if str(t.get("supplement") or "").strip() else ""
             item = QListWidgetItem(f"{t['id']}   {t.get('name', '')}{mark}")
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
@@ -546,7 +569,7 @@ class TaskPage(QWidget):
         if cur_id in self._items:
             self.task_list.setCurrentItem(self._items[cur_id])
 
-    # ---- 任务管理（排序/编辑/删除，直接写回 daily.yaml） ----
+    # ---- 任务管理（排序/编辑/删除，直接写回 custom.yaml） ----
 
     def _current_id(self) -> str | None:
         it = self.task_list.currentItem()
@@ -603,7 +626,7 @@ class TaskPage(QWidget):
                               position=InfoBarPosition.TOP, duration=-1)
                 return
             self._reload_yaml()
-            InfoBar.success("已保存", f"{tid} 已写回 daily.yaml",
+            InfoBar.success("已保存", f"{tid} 已写回 custom.yaml",
                             parent=self, position=InfoBarPosition.TOP, duration=3000)
 
     def _delete_task(self):
@@ -640,7 +663,7 @@ class TaskPage(QWidget):
 
     def start(self, ids: list[str], max_steps: int, budget: float, provider: str,
               update_knowledge: bool = True) -> bool:
-        """启动任务（GUI 按钮与 ctl run 共用路径）；忙/空选时提示并返回 False。"""
+        """仅供自定义任务页运行已保存的教学任务。"""
         if not ids:
             InfoBar.warning("提示", "没有选择任务（勾选列表项或直接运行全部）",
                             parent=self, position=InfoBarPosition.TOP, duration=2500)
@@ -678,6 +701,7 @@ class TaskPage(QWidget):
 
         try:
             device = self.state.get_device()
+            from .custom_runner import run_selected
             results = run_selected(
                 ids,
                 max_steps=max_steps,
@@ -701,6 +725,8 @@ class TaskPage(QWidget):
     # ---- 状态 ----
 
     def _on_result(self, r: dict):
+        if r.get("mode") == "daily":
+            return
         self._set_status(r.get("task", ""), r.get("status", "?"))
         if r.get("status") == "blocked":
             InfoBar.error("已阻塞", "疑似 403/网络错误，请人工检查游戏后再继续",
@@ -1233,7 +1259,7 @@ class TeachPage(QWidget):
 
     MAX_BUBBLES = 200
 
-    def __init__(self, state: RunState, tasks_page: TaskPage, parent=None):
+    def __init__(self, state: RunState, tasks_page: CustomTaskPage, parent=None):
         super().__init__(parent)
         self.setObjectName("teachPage")
         self.state = state
@@ -1452,6 +1478,10 @@ class TeachPage(QWidget):
         if not tid or tid != tid.lower() or not tid.replace("_", "").isalnum():
             InfoBar.warning("提示", "任务ID 只能是小写字母/数字/下划线",
                             parent=self, position=InfoBarPosition.TOP, duration=2500)
+            return
+        if tid in runner.RESERVED:
+            InfoBar.warning("保留的任务 ID", "该名称属于内置日常，请换一个任务 ID",
+                            parent=self, position=InfoBarPosition.TOP, duration=3000)
             return
         if not goal:
             InfoBar.warning("提示", "请先写一句话目标——模型据此开始探索",
@@ -1801,7 +1831,7 @@ class GuiCtlAdapter:
     """GUI 引擎能力 → ControlServer 命令表。方法在 HTTP 线程执行，
     碰 Qt 控件的部分经 call_in_gui marshal 到 GUI 线程。"""
 
-    def __init__(self, state: RunState, tasks: TaskPage, window: "MainWindow"):
+    def __init__(self, state: RunState, tasks: DailyPage, window: "MainWindow"):
         self.state = state
         self.tasks = tasks
         self.window = window
@@ -1810,6 +1840,12 @@ class GuiCtlAdapter:
         self._lock = threading.Lock()
         state.sig.log.connect(self._on_log)
         state.sig.result.connect(self._on_result)
+        state.sig.running.connect(self._on_running)
+
+    def _on_running(self, running):
+        if running:
+            with self._lock:
+                self._results.clear()
 
     def routes(self) -> dict:
         return {
@@ -1835,36 +1871,23 @@ class GuiCtlAdapter:
         }
 
     def tasks_list(self, params: dict) -> dict:
-        return {"tasks": [
-            {"id": t["id"], "name": t.get("name", ""), "flow": t.get("flow")}
-            for t in load_tasks()
-        ]}
+        return {"tasks": runner.load_tasks()}
 
     def run(self, params: dict) -> dict:
-        if self.state.worker and self.state.worker.is_alive():
-            raise CtlError("引擎忙碌（任务/教学进行中），先 ctl stop 或等其结束")
-        known = {t["id"] for t in load_tasks()}
-        ids = list(params.get("task_ids") or [])
-        if params.get("all"):
-            ids = list(known)
-        if not ids:
-            raise CtlError("task_ids 为空（或用 all:true）")
-        unknown = [i for i in ids if i not in known]
-        if unknown:
-            raise CtlError(f"未知任务: {', '.join(unknown)}")
-        provider = params.get("provider") or store.active()
-        if provider not in store.names():
-            raise CtlError(f"未知 provider: {provider}")
-        max_steps = max(1, int(params.get("max_steps", 30)))
-        budget = max(30.0, float(params.get("time_budget", 420.0)))
-        update_knowledge = bool(params.get("update_knowledge", True))
-        with self._lock:
-            self._results.clear()
-        self.state.sig.log.emit(f"[ctl] run {' '.join(ids)}")
-        call_in_gui(self.state, lambda: self.tasks.start(
-            ids, max_steps, budget, provider, update_knowledge))
-        return {"started": ids, "max_steps": max_steps,
-                "time_budget": budget, "provider": provider}
+        ids = [t.id for t in runner.TASKS] if params.get("all") else params.get("task_ids")
+        try:
+            ids = [t.id for t in runner.select(ids)]
+            strategy = BattleStrategy(params["strategy"]) if "strategy" in params else None
+        except (ValueError, TypeError) as exc:
+            raise CtlError(str(exc)) from exc
+
+        def start():
+            actual = strategy or self.tasks.selected_strategy()
+            if not self.tasks.start(ids, actual):
+                raise CtlError("引擎忙碌，请等待当前操作结束")
+            return {"started": ids, "strategy": actual.value}
+
+        return call_in_gui(self.state, start)
 
     def stop(self, params: dict) -> dict:
         self.state.stop_event.set()
@@ -1918,19 +1941,21 @@ class MainWindow(FluentWindow):
         self.state = RunState()
 
         self.monitor = MonitorPage(self.state)
-        self.tasks = TaskPage(self.state, self.monitor)
+        self.tasks = DailyPage(self.state)
+        self.custom = CustomTaskPage(self.state, self.monitor)
         self.abyss = AbyssPage(self.state, mode=AbyssMode.REFRESH)
         self.abyss_classic = AbyssPage(self.state, mode=AbyssMode.CLASSIC)
         self.abyss.btn_other.clicked.connect(lambda: self.switchTo(self.abyss_classic))
         self.abyss_classic.btn_other.clicked.connect(lambda: self.switchTo(self.abyss))
-        self.teach = TeachPage(self.state, self.tasks)
+        self.teach = TeachPage(self.state, self.custom)
         self.models = ModelPage(self.state)
         self.usage = UsagePage()
 
-        self.addSubInterface(self.tasks, FIF.PLAY, "任务")
+        self.addSubInterface(self.tasks, FIF.PLAY, "清日常")
         self.addSubInterface(self.abyss, FIF.GLOBE, self.abyss.mode.label)
         self.addSubInterface(self.abyss_classic, FIF.FLAG, self.abyss_classic.mode.label)
         self.addSubInterface(self.monitor, FIF.CAMERA, "监控")
+        self.addSubInterface(self.custom, FIF.EDIT, "自定义任务")
         self.addSubInterface(self.teach, FIF.ADD, "新建任务")
         self.addSubInterface(self.usage, FIF.HISTORY, "用量")
         self.addSubInterface(self.models, FIF.ROBOT, "模型")
@@ -1956,7 +1981,7 @@ class MainWindow(FluentWindow):
             f"[ctl] 控制接口已启动 127.0.0.1:{port}（发现文件 .local/ctl.json）")
 
     def _refresh_provider_combos(self):
-        for page in (self.tasks, self.abyss, self.abyss_classic, self.teach):
+        for page in (self.custom, self.abyss, self.abyss_classic, self.teach):
             page.refresh_providers()
 
     def closeEvent(self, event):

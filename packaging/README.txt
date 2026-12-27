@@ -3,21 +3,28 @@ DotAbyss Agent 使用说明
 
 包内内容：
   DotAbyssAgent.exe        主程序（双击启动 GUI；.local/ 数据目录会生成在 exe 旁边）
-  tasks/                   任务清单与知识卡（须与 exe 同目录，GUI 里编辑会直接写回）
-  DotAbyssBridge.dll       BepInEx 桥插件（可选：后台直控/截图更快，见下）
+  tasks/                   识图资源和自定义任务，升级时保留自己添加的文件
+  DotAbyssBridge.dll       清日常和深渊所需的游戏桥插件
   README.txt               本文件
 
-首次配置：
-  1. 模型：启动后进「模型」页添加 provider（OpenAI 兼容 Base URL + API Key，
-     可点「发现模型」自动拉取模型列表）。密钥保存在 exe 旁的 .local/providers.json。
-  2. 游戏目录：把游戏安装路径写入 exe 旁 .local/game_dir.txt（一行），
-     或设环境变量 DOTABYSS_GAME_DIR。
-  3. 启动游戏需人工经 DMM Game Player（日本 IP），工具不负责启动游戏。
+首次配置
+  1. 游戏需要安装 BepInEx 6。把 DotAbyssBridge.dll 拷到游戏目录的
+     BepInEx\plugins\DotAbyssBridge\ 下，启动游戏后生效。
+  2. 把游戏安装路径写入 exe 旁 .local/game_dir.txt（一行），
+     或设置环境变量 DOTABYSS_GAME_DIR。
+  3. 人工经 DMM Game Player 启动游戏，进入主页并关闭公告。窗口分辨率 1280×720。
+  4. 打开工具，在「清日常」点「运行全部」，或勾选项目后点「运行勾选」。
+     清日常无需配置模型。教学和自定义任务的模型可在「模型」页另行配置。
 
-桥插件（可选，推荐）：
-  把 DotAbyssBridge.dll 拷到 <游戏目录>\BepInEx\plugins\DotAbyssBridge\ 下，
-  游戏启动后自动生效（后台点击/截图，窗口可遮挡）。需要游戏已安装 BepInEx 6。
-  普通任务可回退 MAA 前台模式（窗口不可最小化、会抢焦点），两版深渊都需要桥在线。
+清日常
+  先领挂机宝箱和两页礼物。满仓时可按游戏内自动分解设置继续，请先核对设置。
+  势力任务会逐关推进，失败时周回上一关，已打通时直接扫荡。
+  迎击战只处理三个常规委托。默认崩坏连打，请给后排装备崩坏水晶，也可选择自动战斗。
+  探索队浏览全部任务，三份奖励优先。已通关时跳过，首次挑战使用 AUTO。
+  领取每日免费礼包时核对礼包名和 DMM 零点价格。不会购买次数。
+  酒馆（娼馆）只开免费一局。请先配置九个房间。优先 5% 全体卡、提案补齐三种服务，再选高分加成。
+  最后反复一键领取任务奖励直到按钮变灰。遇到未知界面会停止，请查看日志。
+  旧清单的自建任务移至「自定义任务」，保存到 tasks\custom.yaml，原文件保留。
 
 双深渊入口
   游戏停在任一深渊主页。侧栏选择「刷新版深渊」或「旧版深渊」，确认参数后点击「开始探索」。

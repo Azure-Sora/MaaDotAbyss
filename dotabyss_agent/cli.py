@@ -2,7 +2,7 @@
 
 用法:
     python -m dotabyss_agent.cli list
-    python -m dotabyss_agent.cli run <task_id> [--max-steps N] [--time-budget 秒]
+    python -m dotabyss_agent.cli run <task_id> [--strategy auto|collapse]
     python -m dotabyss_agent.cli run-all [--only id1,id2]
     python -m dotabyss_agent.cli ctl <status|tasks|run|stop|screenshot|logs|quit>
 
@@ -14,9 +14,8 @@ import json
 import sys
 from pathlib import Path
 
-from .config import TASKS_DIR
-from .runner import load_tasks, run_selected
-from .runstore import prune_runs
+from .runner import RESERVED, load_tasks, run_selected, select
+from .abyss_battle import BattleStrategy
 
 
 def _explore(args) -> int:
@@ -27,7 +26,8 @@ def _explore(args) -> int:
     from .flowgen import ensure_home, guided_generate
     from .precondition import check_precondition
 
-    todo = {t["id"]: t for t in load_tasks()}
+    from .taskfile import load_tasks as custom_tasks
+    todo = {t["id"]: t for t in custom_tasks()}
     task = todo.get(args.task_id)
     if task is None:
         print(f"未知任务: {args.task_id}")
@@ -87,6 +87,10 @@ def _teach(args) -> int:
     from .device import DeviceError, GameDevice
     from .teach import run_teach_session
 
+    if args.task_id in RESERVED:
+        print('这是内置日常任务 ID，请为自建任务使用其他 ID')
+        return 1
+
     try:
         device = GameDevice()
     except DeviceError as e:
@@ -133,15 +137,14 @@ def _teach(args) -> int:
     return 0 if r["status"] == "distilled" else 1
 
 
-def _standalone_run(ids: list[str], max_steps: int, time_budget: float,
-                    update_knowledge: bool) -> int:
-    """独立直跑：本进程自建引擎（run/run-all 本体，也是 GUI 未开时 ctl run 的回退）。"""
-    results = run_selected(
-        ids, max_steps=max_steps, time_budget=time_budget, update_knowledge=update_knowledge,
-    )
-    print("\n===== 汇总 =====")
+def _standalone_run(ids, strategy=None):
+    try:
+        results = run_selected(ids, strategy=strategy or BattleStrategy.COLLAPSE)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     print(json.dumps(results, ensure_ascii=False, indent=2))
-    return 0
+    return 0 if results and all(r["status"] == "done" for r in results) else 1
 
 
 def _ctl(args) -> int:
@@ -156,11 +159,14 @@ def _ctl(args) -> int:
         else:
             print("[ctl] 未指定任务：ctl run <task_id...> 或 --all")
             return 1
-        params = {"task_ids": ids, "max_steps": args.max_steps,
-                  "time_budget": args.time_budget,
-                  "update_knowledge": not args.no_knowledge_update}
-        if args.provider:
-            params["provider"] = args.provider
+        try:
+            ids = [t.id for t in select(ids)]
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        params = {"task_ids": ids}
+        if args.strategy:
+            params["strategy"] = args.strategy
     else:
         params = {}
         if args.action == "screenshot" and args.out:
@@ -170,13 +176,24 @@ def _ctl(args) -> int:
         elif args.action == "usage" and args.days is not None:
             params["days"] = args.days
 
-    ok, data = control.ctl_request(args.action, params)
-    if not ok and isinstance(data, dict) and str(data.get("error", "")).startswith("no-engine"):
+    # 源码 CLI 与本地打包的 GUI 位于不同目录，优先附着源码实例。
+    # 只有完全没有发现文件时才独立直跑。超时也可能是 GUI 已经开始执行。
+    original = control.CTL_FILE
+    packaged = original.parent.parent / "dist" / ".local" / "ctl.json"
+    target = original if original.is_file() else packaged
+    if not target.is_file():
         if args.action == "run":
-            print("[ctl] GUI 未运行 → 回退独立直跑（本进程自建引擎，与 GUI 不共享）")
-            return _standalone_run(ids, args.max_steps, args.time_budget,
-                                   not args.no_knowledge_update)
-        print("[ctl] GUI 未运行——先启动: python -m dotabyss_agent.gui")
+            print("[ctl] 未发现 GUI，由当前进程执行日常")
+            return _standalone_run(ids, args.strategy)
+        print("[ctl] 未发现 GUI，请先启动工具")
+        return 1
+    try:
+        control.CTL_FILE = target
+        ok, data = control.ctl_request(args.action, params)
+    finally:
+        control.CTL_FILE = original
+    if not ok and isinstance(data, dict) and str(data.get("error", "")).startswith("no-engine"):
+        print("[ctl] 无法确认 GUI 的执行状态，已停止，请检查工具窗口。")
         return 1
     if args.action == "logs" and ok:
         for line in data.get("lines", []):
@@ -192,13 +209,13 @@ def main():
     sub.add_parser("list")
     p_run = sub.add_parser("run")
     p_run.add_argument("task_id")
-    p_run.add_argument("--max-steps", type=int, default=30)
-    p_run.add_argument("--time-budget", type=float, default=420.0)
-    p_run.add_argument("--no-knowledge-update", action="store_true")
-    p_all = sub.add_parser("run-all")
-    p_all.add_argument("--only", type=str, default="")
-    p_all.add_argument("--max-steps", type=int, default=30)
-    p_all.add_argument("--time-budget", type=float, default=420.0)
+    p_all = sub.add_parser("run-all", help="按固定顺序清日常")
+    p_all.add_argument("--only", type=str, default="", help="只运行逗号分隔的日常 ID")
+    custom = sub.add_parser("custom", help="独立运行已保存的教学任务")
+    custom.add_argument("task_ids", nargs="+")
+    custom.add_argument("--provider")
+    custom.add_argument("--max-steps", type=int, default=30)
+    custom.add_argument("--time-budget", type=float, default=420.0)
     p_exp = sub.add_parser("explore", help="探索任务并自动生成识图剧本，生成后立即验证")
     p_exp.add_argument("task_id")
     p_exp.add_argument("--max-steps", type=int, default=25)
@@ -215,10 +232,9 @@ def main():
                                 "usage", "quit"])
     p_ctl.add_argument("task_ids", nargs="*", default=[])
     p_ctl.add_argument("--all", action="store_true")
-    p_ctl.add_argument("--max-steps", type=int, default=30)
-    p_ctl.add_argument("--time-budget", type=float, default=420.0)
-    p_ctl.add_argument("--provider", type=str, default="", help="覆盖默认模型供给 (mimo/glm)")
-    p_ctl.add_argument("--no-knowledge-update", action="store_true")
+    for p in (p_run, p_all, p_ctl):
+        p.add_argument("--strategy", "--battle-strategy", choices=["collapse", "auto"],
+                       help="迎击战策略，独立运行默认崩坏连打，ctl 默认沿用 GUI")
     p_ctl.add_argument("--out", type=str, default="", help="screenshot 保存路径")
     p_ctl.add_argument("--tail", type=int, default=50, help="logs 尾部行数")
     p_ctl.add_argument("--days", type=int, default=None, help="usage 统计近 N 天（默认 30，0=全部）")
@@ -229,10 +245,12 @@ def main():
             print(f"{t['id']:24s} {t.get('name', '')}")
         return
 
-    try:
-        prune_runs()
-    except Exception:
-        pass
+    if args.cmd in ("teach", "explore"):
+        from .runstore import prune_runs
+        try:
+            prune_runs()
+        except OSError:
+            pass
 
     if args.cmd == "explore":
         sys.exit(_explore(args))
@@ -243,6 +261,16 @@ def main():
     if args.cmd == "ctl":
         sys.exit(_ctl(args))
 
+    if args.cmd == "custom":
+        from . import custom_runner
+        known = {t["id"] for t in custom_runner.load_tasks()}
+        if not set(args.task_ids) <= known:
+            ap.error("请指定已有的自定义任务")
+        results = custom_runner.run_selected(args.task_ids, max_steps=args.max_steps,
+                                             time_budget=args.time_budget, provider=args.provider)
+        print(json.dumps(results, ensure_ascii=False, indent=2))
+        sys.exit(0 if all(r["status"] in ("done", "skipped") for r in results) else 1)
+
     if args.cmd == "run":
         ids = [args.task_id]
     else:
@@ -250,10 +278,7 @@ def main():
         if args.only:
             ids = [s.strip() for s in args.only.split(",")]
 
-    sys.exit(_standalone_run(
-        ids, args.max_steps, args.time_budget,
-        not (args.cmd == "run" and args.no_knowledge_update),
-    ))
+    sys.exit(_standalone_run(ids, args.strategy))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
-"""daily.yaml 任务条目的增删改排（文本级手术，保注释保排版）。
+"""custom.yaml 任务条目的增删改排（文本级手术，保注释保排版）。
 
-daily.yaml 的注释与排版本身就是内容（任务头上的 # 说明、行尾备注、多行 prompt），
+custom.yaml 的注释与排版本身就是内容（任务头上的 # 说明、行尾备注、多行 prompt），
 PyYAML 一读一写会全部抹掉，故所有改动都按"任务块切割 + 原样重组"做文本手术：
 - 块边界 = 顶格两空格的 `  - id: ` 列表项行，块内字节原样保留；
 - 只重写被改的字段行（name/prompt/exit_condition/supplement），其余不动；
@@ -8,7 +8,7 @@ PyYAML 一读一写会全部抹掉，故所有改动都按"任务块切割 + 原
   写一半崩溃或改出坏 YAML 都不会损坏清单。
 
 supplement（补充情报）是任务的可选字段：本次执行注入模型（冲突时以它为准），
-任务成功后由模型合入 prompt 并清空——见 runner._consume_supplement。
+任务成功后由模型合入 prompt 并清空——见 custom_runner._consume_supplement。
 """
 import json
 import os
@@ -19,7 +19,7 @@ import yaml
 
 from .config import TASKS_DIR
 
-DAILY_YAML = TASKS_DIR / "daily.yaml"
+CUSTOM_YAML = TASKS_DIR / "custom.yaml"
 _ID_RE = re.compile(r"^  - id: (\S+)\s*$")
 _INDENT = "      "    # 块标量正文缩进（字段 4 空格 + 2），与现有文件一致
 
@@ -35,13 +35,15 @@ def _load_blocks(path: Path) -> tuple[list[str], list[list[str]], list[str]]:
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
     starts = [i for i, ln in enumerate(lines) if _ID_RE.match(ln)]
     if not starts:
+        if not (yaml.safe_load("".join(lines)) or {}).get("tasks"):
+            return lines, [], []
         raise TaskFileError(f"{path.name} 里没有任务条目（应存在两空格缩进的 '- id:' 行）")
     head = lines[:starts[0]]
     blocks = [lines[s:(starts[n + 1] if n + 1 < len(starts) else len(lines))]
               for n, s in enumerate(starts)]
     ids = [_ID_RE.match(b[0]).group(1) for b in blocks]
     if len(set(ids)) != len(ids):
-        raise TaskFileError("存在重复的任务 id，请先手工修复 daily.yaml")
+        raise TaskFileError("存在重复的任务 id，请先手工修复 custom.yaml")
     return head, blocks, ids
 
 
@@ -64,13 +66,29 @@ def _write(head: list[str], blocks: list[list[str]], path: Path,
     os.replace(tmp, path)
 
 
-def list_task_ids(path: Path = DAILY_YAML) -> list[str]:
+def load_tasks(path: Path = CUSTOM_YAML) -> list[dict]:
+    """首次升级保留用户在旧清单中新增的任务，旧清单及其内置日常不再参与执行。"""
+    if not path.exists():
+        old = path.with_name("daily.yaml")
+        if not old.exists():
+            return []
+        from .runner import RESERVED
+        _, blocks, ids = _load_blocks(old)
+        keep = [b for b, key in zip(blocks, ids) if key not in RESERVED]
+        if not keep:
+            return []
+        _write(["tasks:\n"], keep, path, [i for i in ids if i not in RESERVED])
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return data.get("tasks") or []
+
+
+def list_task_ids(path: Path = CUSTOM_YAML) -> list[str]:
     return _load_blocks(path)[2]
 
 
 # ---- 增删改排 ------------------------------------------------------------
 
-def reorder_tasks(order: list[str], path: Path = DAILY_YAML) -> None:
+def reorder_tasks(order: list[str], path: Path = CUSTOM_YAML) -> None:
     """按给定 id 顺序重排任务块（order 必须是现有全集的排列）。"""
     head, blocks, ids = _load_blocks(path)
     if sorted(order) != sorted(ids):
@@ -79,7 +97,7 @@ def reorder_tasks(order: list[str], path: Path = DAILY_YAML) -> None:
     _write(head, [by_id[i] for i in order], path, expect_ids=order)
 
 
-def delete_task(task_id: str, path: Path = DAILY_YAML) -> None:
+def delete_task(task_id: str, path: Path = CUSTOM_YAML) -> None:
     """删除任务条目（flow 剧本与知识卡文件不动，只摘清单）。"""
     head, blocks, ids = _load_blocks(path)
     if task_id not in ids:
@@ -90,7 +108,7 @@ def delete_task(task_id: str, path: Path = DAILY_YAML) -> None:
 
 
 def update_task(task_id: str, *, name=None, prompt=None, exit_condition=None,
-                supplement=None, flow=None, path: Path = DAILY_YAML) -> None:
+                supplement=None, flow=None, path: Path = CUSTOM_YAML) -> None:
     """改单个任务的字段。None=不动；supplement/flow 传 "" 表示移除字段。"""
     head, blocks, ids = _load_blocks(path)
     if task_id not in ids:

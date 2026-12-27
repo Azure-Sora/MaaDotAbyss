@@ -1,4 +1,4 @@
-"""深渊和训练场共用的战斗 HUD 识别与后排连锁控制。只处理 ExplorationBattle。"""
+"""深渊、训练场和日常战斗共用的战斗 HUD 识别与后排连锁控制。"""
 import re
 import time
 from dataclasses import dataclass
@@ -130,7 +130,7 @@ def _fallen(ui) -> tuple[int, ...] | None:
 
 def read_battle(tree: dict) -> BattleHUD | None:
     """读取同一帧的按钮和槽位，忽略失活的模板、重复导出的子画布和其他战斗场景。"""
-    if tree.get("scene") != "ExplorationBattle":
+    if tree.get("scene") not in ("ExplorationBattle", "DisasterBattle"):
         return None
     canvases = {c["name"]: c for c in tree.get("canvases", ()) if c.get("active", True)}
     if sum(1 for _ in _active(canvases.get("Transition", {}))) > 5:
@@ -375,6 +375,8 @@ def play_battle(device, battle_strategy: StrategySource = BattleStrategy.AUTO, *
 
     训练场结算场景为 ExploreResult。深渊单场倒计时可能超过 5 分钟，演出也会暂停计时。
     """
+    # 每次只认指定任务对应的一对场景。不会从深渊循环接管迎击战，反之亦然。
+    battle_scene = "DisasterBattle" if result_scene == "DisasterResult" else "ExplorationBattle"
     progress_at = next_full_check = time.monotonic()
     lowest_time = None
     controller = BattleController(reserve_for_shield=reserve_for_shield, allow_revive=allow_revive)
@@ -393,7 +395,7 @@ def play_battle(device, battle_strategy: StrategySource = BattleStrategy.AUTO, *
             probe = device.ui_tree(canvas="BaseButton_S_Explore_AutoOn", max_nodes=16)
             if probe.get("scene") == result_scene:
                 return controller.casts
-            if probe.get("scene") != "ExplorationBattle" or any(
+            if probe.get("scene") != battle_scene or any(
                     c["name"] == "BaseButton_S_Explore_AutoOn" and c.get("active", True)
                     for c in probe.get("canvases", ())):
                 time.sleep(0.4)
@@ -401,7 +403,7 @@ def play_battle(device, battle_strategy: StrategySource = BattleStrategy.AUTO, *
         tree = device.ui_tree(max_nodes=16000)
         if tree.get("scene") == result_scene:
             return controller.casts
-        if tree.get("scene") != "ExplorationBattle":
+        if tree.get("scene") != battle_scene:
             time.sleep(0.2)
             continue
         now = time.monotonic()

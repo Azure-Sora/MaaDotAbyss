@@ -21,13 +21,14 @@ from pathlib import Path
 import numpy as np
 
 from .brain import Brain, BrainError
-from .config import HISTORY_KEEP, RUNS_DIR, TASKS_DIR
+from .config import HISTORY_KEEP, RUNS_DIR
 from .flowgen import generate_flow
 from .agent import save_knowledge
 from .runstore import save_frame
 
+from .taskfile import CUSTOM_YAML, load_tasks
+
 COORD_LIMIT = (1280, 720)
-DAILY_YAML = TASKS_DIR / "daily.yaml"
 
 
 def run_teach_session(
@@ -246,7 +247,7 @@ def run_teach_session(
             if record:
                 fr = generate_flow({"name": name}, brain, run_dir, task_id, log=log, device=None)
                 flow_ok = fr is not None
-            _append_task_entry(DAILY_YAML, task_card, flow_ok)
+            _append_task_entry(CUSTOM_YAML, task_card, flow_ok)
             result["task_card"] = task_card
             result["flow_generated"] = flow_ok
             result["detail"] = "已入库（shadow，下次执行即保险期验证）"
@@ -320,8 +321,12 @@ def _apply_reply(rep: dict, instructions: list[str], history: list[str],
     return True
 
 
-def _append_task_entry(daily_path: Path, card: dict, flow_ok: bool) -> None:
-    """向 daily.yaml 的 tasks 列表末尾追加新任务（文本追加，保留原文件注释）。"""
+def _append_task_entry(path: Path, card: dict, flow_ok: bool) -> None:
+    """向 custom.yaml 的 tasks 列表末尾追加新任务（文本追加，保留原文件注释）。"""
+    load_tasks(path)  # 有旧版清单时先迁移自建任务
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("tasks:\n", encoding="utf-8")
     entry = [f"  - id: {card['id']}", f"    name: {card['name']}"]
     if flow_ok:
         entry.append(f"    flow: {card['id']}          # 教学：先剧本后 LLM 兜底")
@@ -329,5 +334,5 @@ def _append_task_entry(daily_path: Path, card: dict, flow_ok: bool) -> None:
     for line in str(card.get("prompt", "")).rstrip().splitlines():
         entry.append(f"      {line}" if line.strip() else "")
     entry.append(f"    exit_condition: {card.get('exit_condition', '')}")
-    with open(daily_path, "a", encoding="utf-8") as f:
+    with open(path, "a", encoding="utf-8") as f:
         f.write("\n".join(entry) + "\n")

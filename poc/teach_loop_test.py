@@ -5,7 +5,7 @@
   （用户不点完成，直接输入指示继续）→ 模型再点两下 → 用户 /finish → 蒸馏入库
 验证：
   状态流转 auto→awaiting→auto→…→distilling→done；录制/会话存档齐全；
-  蒸馏产出 task_card + flow yaml + daily.yaml 追加（全部写到临时目录）。
+  蒸馏产出 task_card + flow yaml + custom.yaml 追加（全部写到临时目录）。
 """
 import json
 import queue
@@ -97,8 +97,8 @@ class FakeBrain:
 import dotabyss_agent.teach as teach
 from dotabyss_agent.agent import save_knowledge  # noqa: E402  (确认可导入)
 
-teach.DAILY_YAML = TMP / "daily.yaml"
-teach.DAILY_YAML.write_text("# 每日任务清单\ntasks:\n  - id: dummy\n    name: 占位\n", encoding="utf-8")
+teach.CUSTOM_YAML = TMP / "custom.yaml"
+teach.CUSTOM_YAML.write_text("# 每日任务清单\ntasks:\n  - id: dummy\n    name: 占位\n", encoding="utf-8")
 teach.RUNS_DIR = TMP / "runs"
 import dotabyss_agent.flowgen as flowgen  # noqa: E402
 
@@ -133,8 +133,8 @@ run_dir = Path(r["run_dir"])
 print("session.json:", (run_dir / "session.json").exists(),
       "| record.json:", (run_dir / "record.json").exists())
 print("task_card:", json.dumps(r.get("task_card", {}), ensure_ascii=False)[:120], "…")
-daily = teach.DAILY_YAML.read_text(encoding="utf-8")
-print("daily.yaml 追加:", "test_task" in daily, "| flow 标记:", "flow: test_task" in daily)
+daily = teach.CUSTOM_YAML.read_text(encoding="utf-8")
+print("custom.yaml 追加:", "test_task" in daily, "| flow 标记:", "flow: test_task" in daily)
 flow_yaml = flowgen.FLOWS_DIR / "test_task.yaml"
 print("flow yaml:", flow_yaml.exists())
 
@@ -147,5 +147,5 @@ user_msgs = [d for d in sess["dialogue"] if d["role"] == "user"]
 assert any("点右边的门" in d["text"] for d in user_msgs), "用户消息应入档"
 assert r["task_card"]["exit_condition"], "任务卡应有完成判据"
 assert flow_yaml.exists(), "剧本应生成（依赖 flowgen 修复）"
-assert "flow: test_task" in daily, "daily.yaml 应带 flow 标记"
+assert "flow: test_task" in daily, "custom.yaml 应带 flow 标记"
 print("\n✅ 教学状态机端到端自检通过")

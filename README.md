@@ -5,7 +5,7 @@
 
 <p align="center">
   ✨ ドットアビスX 小助手 ✨<br>
-  大模型看屏幕做决策 · 程序负责执行 · 每日任务全自动
+  一键清日常 · 双版本深渊 · 可选的自定义任务
 </p>
 
 
@@ -32,15 +32,16 @@
 
 也许是首个服务于小黄油的MAA？
 
-刷深渊、清日常、领奖励——把每天那套重复劳动交给多模态大模型盯着屏幕替你点。LLM 负责看画面做决策，纯 Python 程序负责精确执行，两条腿走路。个人自用项目，随缘维护，只在 Release 提供 Windows 版。
+个人自用的 Windows 游戏助手。清日常直接读取游戏界面，按固定步骤执行，无需模型或 API Key。
 
 ## ✨ 功能一览
 
-- 🤖 **会自己变快的日常任务** —— 初次由 LLM 看图完成；重复成功的安全点击轨迹会蒸馏为 shadow 剧本，连续快跑验证后转 trusted，失败自动降级给 LLM 修复。稳定任务不再逐步调用模型
-- 💬 **交互式新建任务** —— 在 GUI 里像聊天一样带着模型把新任务走一遍，自动沉淀成 **剧本 + 锚点 + 知识卡**，之后一键回放——不会写代码也能给助手加任务
-- ⚔️ **程序连打** —— 势力任务 / 迎击战 / 探索任务这类重复战斗整体交给程序执行，LLM 只管导航与验证；没有现成流程的清剿、领取，可用通用扫荡编排现教
+- 📋 **清日常** 支持运行全部或勾选部分任务。每项完成后复查实际次数和领奖状态，遇到未知确认框会停下。
+- ⚔️ **迎击战** 可选崩坏连打或自动战斗。普通势力关卡和探索队首次挑战会开启游戏 AUTO。
+- 🃏 **酒馆营业** 沿用已配置的阵容，比较手牌与员工提案的预览，争取让九个房间都达到 Great。
+- 💬 **自定义任务** 通过教学模式录制自己的流程，单独管理识图剧本、锚点和知识卡。
 - 🗺️ **双深渊入口** —— 刷新版支持 30 层、同名代码升级和金色装备袋。旧版保留检查点和持码配额。两个入口独立保存配置，都能接手同版地图。
-- 🌉 **双设备后端** —— 游戏装了 BepInEx 就用桥插件：进程内直调 UI、窗口可遮挡不抢焦点、截图更快；没装则自动回退 MAA 前台模式
+- 🌉 **后台操作** 清日常和两版深渊都需要 DotAbyssBridge。自定义任务可回退到 MAA 前台模式。
 - 🔌 **任意 OpenAI 兼容模型** —— GUI 里填 base_url + key 即用，模型名手动填或从 `/models` 自动发现；GLM、DeepSeek、本地 vLLM 随意切换（注意一定要支持多模态！！！）
 - 🛰️ **控制面** —— GUI 内嵌本地 HTTP 接口，CLI 可附着同一引擎：`status` / `run` / `stop` / `screenshot`，方便脚本联动
 - 📊 **大模型用量统计** —— 每次模型调用的输入/输出/缓存命中/推理 token 自动落盘（`.local/usage/`），GUI「用量」页按场景/模型/任务/时间多维度出图，CLI `ctl usage` 同样可查
@@ -55,9 +56,9 @@
 **Release 版**
 
 1. 从 [Releases](../../releases) 下载 zip 解压
-2. 双击 `DotAbyssAgent.exe`，进「模型」页配置 API：填 OpenAI 兼容的 base_url + key，点「发现模型」选一个
-3. 把游戏安装路径写进 exe 旁的 `.local/game_dir.txt`（一行，如xxx\dotabyss_x_cl），或设环境变量 `DOTABYSS_GAME_DIR`
-4. 任务页勾任务 → 运行全部 / 运行选中
+2. 按下方说明安装 DotAbyssBridge，并把游戏安装路径写入 exe 旁的 `.local/game_dir.txt`，或设置环境变量 `DOTABYSS_GAME_DIR`。
+3. 人工启动游戏，进入主页，关闭活动公告等弹窗。
+4. 打开 `DotAbyssAgent.exe`，在「清日常」选择「运行全部」，或勾选项目后选择「运行勾选」。如需使用教学等模型功能，再到「模型」页单独配置。
 
 **源码运行**
 
@@ -73,6 +74,40 @@ API key 等敏感文件一律放 `.local/`（已 gitignore），密钥永远不�
 > `AbyssMod.7z` 自带完整 BepInEx 结构，解压到游戏根目录即完成安装——省去手动装 BepInEx 的功夫，
 > 还附赠汉化。装好后把本项目的 `DotAbyssBridge.dll` 放进 `BepInEx/plugins/DotAbyssBridge/`，
 > 桥后端即刻生效：翻译归翻译、自动化归自动化，互不冲突，配合使用效果更佳。
+
+## 📋 清日常
+
+日常页保存勾选项和迎击战策略到 `.local/daily_settings.json`。执行顺序固定，任务领奖放在最后。同名任务会去重，旧的 `claim_gifts_new` 仍可作为礼物箱的别名使用。
+
+| 任务 ID | 处理方式 |
+| --- | --- |
+| `claim_idle_reward` | 有挂机奖励时才开宝箱。遇到游戏的自动分解确认会按已有设置继续，请先检查自动分解规则。 |
+| `claim_gifts` | 分别检查有期限和无期限的礼物，按批领取并复核余量。 |
+| `adventure_forces` | 看当天开放的势力。能推进就继续挑战，战败后按实际余额周回上一关，已全通则直接周回。 |
+| `adventure_intercept` | 常规委托先打一场，其余能扫荡就扫荡。已完成部分委托时优先扫荡剩余的委托。跳过特殊委托。 |
+| `expedition` | 浏览整张任务列表，优先右上角奖励为 3 份的任务。同档先解锁不能跳过的任务，其他已通关任务直接跳过。只用免费次数。 |
+| `daily_pack` | 在每日页只打开 DMM 价格为 0 的候选项，确认框再次核对商品名、价格和剩余次数。 |
+| `tavern` | 游戏内也叫娼馆。提前配置好九个房间。仅打当日免费一局，不使用额外营业许可。 |
+| `claim_missions` | 一键领取、处理升级和发奖弹窗，再查因领奖新完成的任务，直到按钮变灰。 |
+
+迎击战默认使用「崩坏连打」，须预先给后排装备崩坏水晶。开战后会关闭游戏 AUTO，按后排人数和能量释放。切换到「自动战斗」会在实战里开启 AUTO。两种模式都保留当前队伍和防卫配置。
+
+酒馆每局五回合。优先找能给全体房间补一种服务的 5% 牌，保留可把一种服务转换为额外服务的提案。九间都集齐料理、饮品和接待后，直接选择预览加分最高的牌和提案。结果会受随机发牌及阵容影响。
+
+```bash
+python -m dotabyss_agent.cli list
+python -m dotabyss_agent.cli run adventure_intercept --strategy collapse
+python -m dotabyss_agent.cli run-all --only adventure_forces,expedition,claim_missions
+python -m dotabyss_agent.cli ctl run --all
+python -m dotabyss_agent.cli ctl status
+python -m dotabyss_agent.cli ctl stop
+```
+
+独立命令的 `--strategy` 可设为 `auto` 或 `collapse`。GUI 运行时用 `ctl run` 共用同一引擎，默认沿用界面策略。当次指定的策略不会覆盖界面偏好。源码 CLI 依次查找仓库和 `dist/` 下的 `.local/ctl.json`。完全找不到时才独立执行，连接超时不会重发。点击停止后不会再发起新操作，已经开始的战斗和游戏已收到的操作仍可能继续。
+
+原有教学与任务编辑移到「自定义任务」。首次打开时从旧 `tasks/daily.yaml` 提取非内置任务到 `tasks/custom.yaml`，保留原文件。独立运行自建任务用 `python -m dotabyss_agent.cli custom <任务ID>`。内置日常与自定义任务分开运行，遇到异常会停在现场，无需配置模型兜底。
+
+离线验证可运行 `python poc/daily_stability_test.py` 和 `python poc/daily_gui_test.py`。
 
 ## 🗺️ 两个深渊入口
 
@@ -138,9 +173,9 @@ GameDir 通过环境变量 `DOTABYSS_GAME_DIR` 或 `bridge/Directory.Build.props
 ## 💡 注意事项
 
 - 深渊探索会消耗入场券、局内深渊币和宝箱钥匙。日常任务的付费补充确认仍会拒绝。
-- `.local/` 是运行时数据目录（密钥、截图、运行记录、providers 配置），更新版本时保留它即可
-- `.local/evolution.json` 保存各任务 observing/shadow/trusted/degraded 的演进证据；候选程序位于 `tasks/flows/`，可以直接审阅和版本管理
-- 桥 DLL 找不到游戏窗口时确认游戏确实由 DMM Player 启动；桥不在线时普通任务可回退到 MAA，两版深渊都需要桥在线
+- `.local/` 是运行时数据目录（密钥、截图、运行记录、providers 配置），更新时同时保留它和自建的 `tasks/` 内容
+- `.local/evolution.json` 保存自定义任务的演进记录；候选程序位于 `tasks/flows/`，可以直接审阅和版本管理
+- 桥 DLL 找不到游戏窗口时确认游戏确实由 DMM Player 启动；只有自定义任务支持回退到 MAA
 
 ## ⚠️ 免责声明
 

@@ -391,6 +391,33 @@ class BattleTests(unittest.TestCase):
             self.assertEqual(b.play_battle(dev, AUTO, log=lambda *_: None), 0)
         self.assertEqual(dev.clicks, [SWITCH + "Off"])
 
+    def test_intercept_uses_disaster_hud_and_stops_at_its_own_result(self):
+        def disaster(**kw):
+            return dict(fight(**kw), scene="DisasterBattle")
+
+        done = frame(scene="DisasterResult")
+        for strategy, frames, expected in (
+            (COLLAPSE, [disaster(auto=True), disaster(), disaster(preview="崩坏")],
+             [SWITCH + "On", BACK, CENTER]),
+            (AUTO, [disaster()], [SWITCH + "Off"]),
+        ):
+            dev = BattleDevice(*frames, done)
+            with patch.object(b, "time") as clock:
+                clock.monotonic.side_effect = itertools.count(0, .25)
+                casts = b.play_battle(dev, strategy, result_scene="DisasterResult", log=lambda *_: None)
+            self.assertEqual(casts, int(strategy is COLLAPSE))
+            self.assertEqual(dev.clicks, expected)
+            self.assertIs(dev.ui_tree(), done)
+
+    def test_abyss_and_intercept_never_control_each_others_battle(self):
+        for scene, result in (("ExplorationBattle", "DisasterResult"),
+                              ("DisasterBattle", "ExplorarionNetherResult")):
+            dev = BattleDevice(dict(fight(auto=True), scene=scene))
+            with patch.object(b, "time") as clock, self.assertRaises(b.BattleError):
+                clock.monotonic.side_effect = itertools.count(0, .25)
+                b.play_battle(dev, COLLAPSE, result_scene=result, timeout=1)
+            self.assertEqual(dev.clicks, [])
+
     def test_no_blind_toggle_or_empty_release(self):
         dev = BattleDevice(fight(), fight())
         bot = b.BattleController()

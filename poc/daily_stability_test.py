@@ -1,331 +1,371 @@
-"""三项日常修复的无游戏回归：fast routine 路由、锚点裁剪、Transition barrier。"""
+"""清日常离线回归。模拟桥的 UI 树和每次输入后的界面，不连接游戏或模型。"""
 import sys
 import tempfile
-import time
+import unittest
 from pathlib import Path
-
-import cv2
-import numpy as np
-from PIL import Image
+from threading import Event
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from dotabyss_agent import agent, flowgen, runner
-from dotabyss_agent.daily_routines import claim_gifts, claim_idle_reward, claim_missions
-from dotabyss_agent.macros import TransitionTimeout, click_path, wait_transition_done
+from dotabyss_agent import runner, taskfile
+from dotabyss_agent.abyss_battle import BattleStrategy
+from dotabyss_agent.daily import combat, expedition, forces, intercept, rewards, shop, tavern, ui
+from dotabyss_agent.device_bridge import BridgeError
 
 
-class TransitionDevice:
-    def __init__(self, states):
-        self.states = list(states)
-        self.polls = 0
-        self.clicks = []
+def put(root, path, value=None, *, enabled=None, x=200):
+    for part in path.split("/"):
+        kids = root.setdefault("children", [])
+        node = next((n for n in kids if n["name"] == part), None)
+        if node is None:
+            node = {"name": part, "screen": [x - 20, 200, x + 20, 260]}
+            kids.append(node)
+        root = node
+    if value is not None:
+        root["text"] = value
+    if enabled is not None:
+        root["button"] = {"interactable": enabled, "path": "/test/" + path}
+    return root
 
-    def ui_tree(self, canvas=None, max_nodes=300):
-        busy = self.states[min(self.polls, len(self.states) - 1)]
-        self.polls += 1
-        children = ([{"name": f"n{i}", "children": []} for i in range(6)]
-                    if busy else [])
-        return {"scene": "Home", "canvases": [{"name": "Transition", "children": children}]}
+
+def screen(scene="Home", modal="", *, home=False):
+    front, canvas = {"name": "Front"}, {"name": "UICanvas"}
+    if modal:
+        put(front, "PopupService/NormalRoot/" + modal + "(Clone)")
+    if home:
+        put(canvas, "RootUI/Home")
+    return ui.Screen({"scene": scene, "canvases": [front, canvas]})
+
+
+class Clock:
+    now = 0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, duration):
+        self.now += duration
+
+
+class Device:
+    """每帧保持到下一次输入，超时即算失败，防止脚本跳过验证。"""
+    def __init__(self, *frames):
+        self.frames = frames
+        self.actions = []
+
+    def ui_tree(self, **kwargs):
+        return self.frames[len(self.actions)].tree
 
     def click_by_path(self, path):
-        self.clicks.append(path)
-        self.polls = 0
+        self.actions.append(path)
         return path
 
 
-class FastDevice:
-    def bring_to_front(self):
-        pass
+def context(*frames):
+    return ui.Session(Device(*frames), lambda _: None)
 
 
-class StaticHomeDevice:
-    def __init__(self):
-        anchor = cv2.imread("tasks/flows/anchors/common/home_btn.png")
-        self.frame = np.zeros((720, 1280, 3), dtype=np.uint8)
-        h, w = anchor.shape[:2]
-        self.frame[80:80 + h, 80:80 + w] = anchor
-        self.taps = 0
-
-    def screenshot(self):
-        return self.frame.copy()
-
-    def tap(self, *_args):
-        self.taps += 1
-        return True
+def gift(n, tab):
+    s = screen(modal=rewards.GIFT)
+    put(s.popup, "Box/Popup_Close", enabled=True)
+    tabs = "Box/Contents/TabH_Three/"
+    put(s.popup, tabs + tab + "/Selected_Tab")
+    if tab == "Tab_Deadline":
+        put(s.popup, tabs + "Tab_Nondeadline/Button_Tab", enabled=True)
+    put(s.popup, "Box/Contents/Anim/Content_Deadline/FooterContent/StockAmount", f"{n}/300")
+    put(s.popup, rewards.GIFT_BULK, enabled=n > 0)
+    return s
 
 
-class BombBrain:
-    def __getattr__(self, name):
-        raise AssertionError(f"fast routine 不应调用 Brain.{name}")
+def received():
+    s = screen(modal=rewards.RECEIVED)
+    put(s.popup, rewards.OK, "OK", enabled=True)
+    return s
 
 
-class AutoBrain:
-    def decide(self, *_args, **_kwargs):
-        return {"thought": "交给程序", "action": "auto", "routine": "test_blocked"}
+def purchase(amount="0", name="每日免费礼包", currency="DMM点数"):
+    s = screen("Shop", shop.CONFIRM)
+    put(s.popup, "Box/Contents/LineupDetail/TextLineupName", name)
+    layout = put(s.popup, "Box/Contents/Normal/Layout")
+    put(layout, "CountSet/Count/Value", "1回")
+    put(layout, "PointSet/Layout/TextDMM", currency)
+    put(layout, "PointSet/Layout/Value", amount)
+    put(s.popup, shop.BUY, enabled=True)
+    return s
 
 
-class IdleDevice:
-    def __init__(self, equipment_full=False):
-        anchor = cv2.imread("tasks/flows/anchors/common/home_btn.png")
-        self.home = np.zeros((720, 1280, 3), dtype=np.uint8)
-        h, w = anchor.shape[:2]
-        self.home[80:80 + h, 80:80 + w] = anchor
-        self.reward = np.full_like(self.home, 80)
-        self.state = "home"
-        self.equipment_full = equipment_full
-        self.clicked = []
-
-    def screenshot(self):
-        return (self.home if self.state == "home" else self.reward).copy()
-
-    def ui_tree(self, canvas=None, max_nodes=4000):
-        if canvas == "Transition":
-            return {"scene": "Home", "canvases": [{"name": "Transition", "children": []}]}
-        kids = []
-        if self.state == "disassemble":
-            kids.append({"name": "Button_Confirm", "text": "分解する", "children": [],
-                         "button": {"path": "Front/AutoDisassembly/Button_Confirm",
-                                    "interactable": True}})
-        elif self.state == "close":
-            kids.append({"name": "Popup_Close", "children": [],
-                         "button": {"path": "Front/DisassemblyReward/Popup_Close",
-                                    "interactable": True}})
-        return {"scene": "Home", "canvases": [{"name": "Front", "children": kids}]}
-
-    def tap(self, x, y):
-        self.clicked.append((x, y))
-        if self.state != "home":
-            return False
-        self.state = "result"
-        return True
-
-    def skip_page(self):
-        self.clicked.append("skip")
-        self.state = "disassemble" if self.equipment_full else "home"
-        return "FullScreen"
-
-    def click_by_path(self, path):
-        self.clicked.append(path)
-        if self.state == "home" and path.endswith("Button_RewardsBox"):
-            self.state = "result"
-        elif self.state == "disassemble":
-            self.state = "close"
-        elif self.state == "close":
-            self.state = "home"
-        return path
-
-    def wait_settled(self, _ref, **_kwargs):
-        return self.screenshot()
-
-    @staticmethod
-    def diff_ratio(a, b):
-        d = np.abs(a.astype(np.int16) - b.astype(np.int16)).max(axis=2)
-        return float((d > 12).mean())
+def force_card(stage, left):
+    s = screen("UnionRequest")
+    root = put(s.ui, forces.TOP)
+    for i in range(4):
+        put(root, f"List_Country_{i}/Lock")
+    country = put(root, "List_Country_A/Open")
+    put(country, "Label_Ribbon/TextTitle", f"STAGE{stage}")
+    put(root, "List_Country_A/Open/ButtonChallenge", f"{left}/3", enabled=True)
+    return s
 
 
-class GiftDevice:
-    """claim_gifts 的状态机：红点→开盒→一括→OK→关盒回主页。"""
-
-    def __init__(self, has_gift=True):
-        anchor = cv2.imread("tasks/flows/anchors/common/home_btn.png")
-        self.frame = np.zeros((720, 1280, 3), dtype=np.uint8)
-        h, w = anchor.shape[:2]
-        self.frame[80:80 + h, 80:80 + w] = anchor
-        self.has_gift = has_gift
-        self.state = "home"
-        self.clicked = []
-
-    def screenshot(self):
-        return self.frame.copy()
-
-    def ui_tree(self, canvas=None, max_nodes=30000):
-        if canvas == "Transition":
-            return {"scene": "Home", "canvases": [{"name": "Transition", "children": []}]}
-        btns = []
-        if self.state == "home":
-            btns.append({"name": "Button_PresentBox", "text": "5" if self.has_gift else "",
-                         "button": {"path": "/Home/UICanvas/RootUI/Home/ButtonGroup/Button_PresentBox",
-                                    "interactable": True}})
-        elif self.state == "box":
-            btns.append({"name": "Button_Confirm", "text": "一括受け取り",
-                         "button": {"path": "Front/PopupService/Popup_PresentBox(Clone)/"
-                                            "Box/Contents/Popup_ButtonSet2/Button_Confirm",
-                                    "interactable": True}})
-        elif self.state == "received":
-            btns.append({"name": "Button_Confirm", "text": "OK",
-                         "button": {"path": "Front/PopupService/Popup_Confirm_Received(Clone)/"
-                                            "Box/Contents/Popup_ButtonSet/Button_Confirm",
-                                    "interactable": True}})
-        return {"scene": "Home", "canvases": [{"name": "Front", "children": btns}]}
-
-    def click_by_path(self, path):
-        self.clicked.append(path)
-        if self.state == "home":
-            self.state = "box"
-        elif self.state == "box":
-            self.state = "received"
-        else:
-            self.state = "home"
-        return path
-
-    def wait_settled(self, _ref, **_kwargs):
-        return self.screenshot()
-
-    @staticmethod
-    def diff_ratio(a, b):
-        return 0.0
+def force_detail(left):
+    s = screen("UnionRequest", forces.DETAIL)
+    put(s.popup, "Box/Contents/L/StageInfo/TitleArea/TextTitle", "STAGE55")
+    put(s.popup, forces.CONFIRM, f"{left}/3", enabled=True)
+    put(s.popup, "Popup_ButtonSet2/Button_SkipMode", enabled=True)
+    return s
 
 
-class MissionDevice:
-    """claim_missions：开浮层→一括→OK(升级浮层)→一括灰→关闭回主页。"""
-
-    def __init__(self):
-        anchor = cv2.imread("tasks/flows/anchors/common/home_btn.png")
-        self.frame = np.zeros((720, 1280, 3), dtype=np.uint8)
-        h, w = anchor.shape[:2]
-        self.frame[80:80 + h, 80:80 + w] = anchor
-        self.state = "home"
-        self.bulk_rounds = 0
-        self.clicked = []
-
-    def screenshot(self):
-        return self.frame.copy()
-
-    def ui_tree(self, canvas=None, max_nodes=30000):
-        if canvas == "Transition":
-            return {"scene": "Home", "canvases": [{"name": "Transition", "children": []}]}
-        kids = []
-        if self.state == "received":
-            kids.append({"name": "FullScreenCloseButton", "children": [],
-                         "button": {"path": "Front/PopupService/PlayerLvUpStaminaMax(Clone)/"
-                                            "Box/Parent/FullScreenCloseButton",
-                                    "interactable": True}})
-        elif self.state == "mission":
-            kids.append({"name": "Button_BulkReceive", "children": [],
-                         "button": {"path": "Home/UICanvas/RootUI/Mission/Right/Anim/"
-                                            "Button_BulkReceive",
-                                    "interactable": self.bulk_rounds == 0}})
-        return {"scene": "Home", "canvases": [{"name": "Front" if self.state == "received"
-                                              else "UICanvas", "children": kids}]}
-
-    def click_by_path(self, path):
-        self.clicked.append(path)
-        if path.endswith("Button_BulkReceive"):
-            self.bulk_rounds += 1
-            self.state = "received"
-        elif path.endswith("FullScreenCloseButton"):
-            self.state = "mission"
-        elif path.endswith("Button_Back"):
-            self.state = "home"
-        elif self.state == "home":
-            self.state = "mission"
-        return path
-
-    def wait_settled(self, _ref, **_kwargs):
-        return self.screenshot()
-
-    @staticmethod
-    def diff_ratio(a, b):
-        return 0.0
+def sweep(stage, left, value):
+    s = screen("UnionRequest", forces.SWEEP)
+    put(s.popup, "Box/Contents/StageInfo/TextTitle", f"STAGE{stage}")
+    layout = put(s.popup, "Box/Contents/SliderValueMaxMin/SliderValue/Volume/Set/Layout")
+    put(layout, "Value", str(value))
+    put(layout, "ValueDeno", str(left))
+    put(s.popup, "SliderValueMaxMin/Button_Max", enabled=True)
+    put(s.popup, forces.CONFIRM, enabled=True)
+    return s
 
 
-def check(cond, msg):
-    print(("OK  " if cond else "FAIL") + " | " + msg)
-    assert cond, msg
+def reward(modal="Popup_ClearRewards", close="FullScreenCloseButton"):
+    s = screen("Home", modal)
+    put(s.popup, "Box/Parent/Frame/Back/Next")
+    put(s.popup, close, enabled=True)
+    return s
 
 
-def main():
-    original_sleep = time.sleep
-    time.sleep = lambda *_: None
-    try:
-        late = TransitionDevice([False, False, False, True, True, False, False])
-        check(wait_transition_done(late, timeout=3, poll=0.25, initial=1.5, quiet=0.5),
-              "晚启动 Transition 被观察到并等到连续空闲")
-        check(late.polls >= 7, f"没有在首次 idle 时提前放行（polls={late.polls}）")
+class DailyTests(unittest.TestCase):
+    def setUp(self):
+        clock = Clock()
+        for module in (ui, combat, tavern):
+            p = patch.object(module, "time", clock)
+            p.start()
+            self.addCleanup(p.stop)
 
-        stuck = TransitionDevice([True])
-        check(not wait_transition_done(stuck, timeout=1, poll=0.25, initial=0, quiet=0.5),
-              "永久 busy 有界超时")
+    def test_fixed_order_and_legacy_gift_name(self):
+        ids = ["claim_missions", "claim_gifts_new", "claim_gifts", "tavern"]
+        self.assertEqual([t.id for t in runner.select(ids)], ["claim_gifts", "tavern", "claim_missions"])
+        self.assertEqual(len(runner.TASKS), 8)
+        with patch.object(runner, "BridgeDevice") as factory:
+            with self.assertRaises(ValueError):
+                runner.run_selected(ids + ["unknown"])
+            factory.assert_not_called()
 
-        guarded = TransitionDevice([False, False, True, True, False, False, False])
-        check(click_path(guarded, "Front/Button") and guarded.polls >= 6,
-              "click_path 点击后统一等待延迟启动的 Transition")
-        blocked = TransitionDevice([True])
-        try:
-            click_path(blocked, "Front/Button")
-            check(False, "点击前永久 busy 应熔断")
-        except TransitionTimeout:
-            check(not blocked.clicks, "点击前永久 busy 熔断且未发出输入")
+    def test_custom_task_migration_preserves_original(self):
+        with tempfile.TemporaryDirectory() as d:
+            legacy = Path(d) / "daily.yaml"
+            old = "tasks:\n  - id: claim_gifts_new\n  - id: extra\n    name: 自建\n  - id: daily_pack\n"
+            legacy.write_text(old, encoding="utf8")
+            custom = Path(d) / "custom.yaml"
+            self.assertEqual(taskfile.load_tasks(custom), [{"id": "extra", "name": "自建"}])
+            self.assertEqual(legacy.read_text(encoding="utf8"), old)
+            taskfile.delete_task("extra", custom)
+            self.assertEqual(taskfile.load_tasks(custom), [])
 
-        # 录制帧和回放帧相同会令所有候选近乎满分；应选最小稳定模板而非首个 150x75。
-        rng = np.random.default_rng(7)
-        arr = rng.integers(0, 256, (160, 240, 3), dtype=np.uint8)
-        best = flowgen._best_candidate(Image.fromarray(arr[:, :, ::-1]), 120, 80, arr)
-        check(best[2:4] == (64, 32), f"同分时选择最小候选，实际 {best[2:4]}")
+    def test_stop_before_first_input(self):
+        stop = Event()
+        stop.set()
+        device = Device()
+        result = runner.run_selected(["claim_idle_reward", "tavern"], _device=device,
+                                     log=lambda _: None, stop_event=stop)
+        self.assertEqual([r["status"] for r in result], ["incomplete"])
+        self.assertEqual(device.actions, [])
 
-        normal = claim_idle_reward(IdleDevice(), log=lambda *_: None)
-        check(normal["status"] == "done" and normal["actions"] == 2,
-              f"挂机常规路径固定两动作完成: {normal}")
-        full = claim_idle_reward(IdleDevice(equipment_full=True), log=lambda *_: None)
-        check(full["status"] == "done" and full["actions"] == 4,
-              f"装备满路径只多处理分解和关闭: {full}")
+    def test_network_does_not_start_next_task(self):
+        s = screen(modal="Popup_Error")
+        put(s.popup, "Text", "通信エラー 403")
+        d = Device(s)
+        results = runner.run_selected(["claim_missions", "claim_idle_reward"], log=lambda _: None,
+                                      _device=d)
+        self.assertEqual([r["status"] for r in results], ["blocked"])
+        self.assertIn("网络", results[0]["detail"])
+        self.assertFalse(d.actions)
 
-        no_gift = claim_gifts(GiftDevice(has_gift=False), log=lambda *_: None)
-        check(no_gift["status"] == "done" and "无可领礼物" in no_gift["detail"],
-              f"主页无礼物红点时 routine 幂等完成: {no_gift}")
-        got = claim_gifts(GiftDevice(has_gift=True), log=lambda *_: None)
-        check(got["status"] == "done" and got["actions"] == 3,
-              f"礼物一键领取三动作完成: {got}")
-        miss = claim_missions(MissionDevice(), log=lambda *_: None)
-        check(miss["status"] == "done" and miss["claims"] == 1,
-              f"任务一键领取含升级浮层收尾: {miss}")
+    def test_hidden_and_underlying_buttons_are_never_clicked(self):
+        s = screen(modal="Popup_Confirm_Recover")
+        hidden = put(s.ui, "RootUI/Button_Skip", enabled=True)
+        put(s.popup, "Button_Confirm", enabled=False)
+        ctx = context(s)
+        for target in (hidden, "Button_Confirm", "Button_Skip"):
+            with self.assertRaises(ui.DailyError):
+                ctx.click(s, target, "禁止")
+        self.assertFalse(ctx.device.actions)
 
-        old_load_tasks = runner.load_tasks
-        old_precondition = runner.check_precondition
-        old_routine = runner.ROUTINES.get("test_fast")
-        runner.load_tasks = lambda: [{"id": "fast", "name": "fast",
-                                      "fast_routine": "test_fast", "prompt": "", "exit_condition": ""}]
-        runner.check_precondition = lambda *_: (False, "")
-        runner.ROUTINES["test_fast"] = lambda *_a, **_k: {
-            "status": "done", "actions": 2, "detail": "deterministic"
-        }
-        result = runner.run_selected(["fast"], _device=FastDevice(), _brain=BombBrain(),
-                                     log=lambda *_: None)
-        check(result == [{"task": "fast", "status": "done", "steps": 2,
-                          "detail": "程序快跑：deterministic"}],
-              "任务级 fast_routine 完成后不进入 LLM")
-        runner.load_tasks = old_load_tasks
-        runner.check_precondition = old_precondition
-        if old_routine is None:
-            runner.ROUTINES.pop("test_fast", None)
-        else:
-            runner.ROUTINES["test_fast"] = old_routine
+    def test_only_zero_cost_daily_pack(self):
+        self.assertTrue(shop.is_free(purchase()))
+        self.assertTrue(shop.is_free(purchase(name="デイリー無料パック", currency="DMMポイント")))
+        for s in (purchase("500"), purchase(""), purchase("0.00"), purchase(name="每周免费礼包"),
+                  purchase(currency="宝石")):
+            ctx = context(s)
+            with self.assertRaises(ui.DailyError):
+                shop.confirm(ctx, s)
+            self.assertFalse(ctx.device.actions)
 
-        old_agent_run_dir = agent.RUNS_DIR
-        old_blocked_routine = agent.ROUTINES.get("test_blocked")
-        agent.RUNS_DIR = Path(tempfile.mkdtemp(prefix="daily_stability_"))
+    def test_mask_recheck_and_no_retry_on_unknown_outcome(self):
+        s = screen("Shop")
+        b = put(s.ui, "Tab1/Button_Tab", enabled=True)
+        mask = BridgeError("命中 RaycastMask，但无 PointerClick 处理器")
+        ctx = context(s)
+        ctx.device.click_ui = Mock(side_effect=[mask, ui.path(b) + "/Ray"])
+        ctx.click(s, b, "分类", ray=True)
+        self.assertEqual(ctx.steps, 1)
+        for alternative, error in ((screen("Home"), mask), (s, BridgeError("读取超时"))):
+            ctx = context(alternative)
+            ctx.device.click_ui = Mock(side_effect=error)
+            with self.assertRaises((BridgeError, ui.DailyError)):
+                ctx.click(s, b, "分类", ray=True)
+            self.assertEqual(ctx.device.click_ui.call_count, 1)
 
-        def raise_transition(*_args, **_kwargs):
-            raise TransitionTimeout("post-click transition stuck")
+    def test_gifts_both_tabs_and_partial_batches(self):
+        home = screen(home=True)
+        put(home.ui, "Home/ButtonGroup/Button_PresentBox", enabled=True)
+        limited, forever = "Tab_Deadline", "Tab_Nondeadline"
+        ctx = context(home, gift(101, limited), received(), gift(1, limited), received(),
+                      gift(0, limited), gift(1, forever), received(), gift(0, forever), home)
+        self.assertIn("102", rewards.gifts(ctx))
+        self.assertEqual(ctx.steps, 9)
 
-        agent.ROUTINES["test_blocked"] = raise_transition
-        blocked_result = agent.run_task(
-            {"id": "blocked", "name": "blocked", "prompt": "", "exit_condition": ""},
-            IdleDevice(), AutoBrain(), update_knowledge=False, log=lambda *_: None,
-        )
-        check(blocked_result["status"] == "blocked" and blocked_result["steps"] == 1,
-              "auto 的 TransitionTimeout 直接 task blocked，不再请求 LLM 接管")
-        agent.RUNS_DIR = old_agent_run_dir
-        if old_blocked_routine is None:
-            agent.ROUTINES.pop("test_blocked", None)
-        else:
-            agent.ROUTINES["test_blocked"] = old_blocked_routine
-    finally:
-        time.sleep = original_sleep
+    def test_idle_empty_and_configured_auto_salvage(self):
+        empty, full = screen(home=True), screen(home=True)
+        put(put(empty.front, rewards.CHEST, enabled=True), "RewardsEmpty")
+        put(put(full.front, rewards.CHEST, enabled=True), "RewardsCharge")
+        self.assertIn("暂无", rewards.idle(context(empty)))
+        prompt = screen(modal="Popup_Confirm_Button2")
+        put(prompt.popup, "Box/TextTitle", "自動分解確認")
+        put(prompt.popup, "Button_Confirm", "分解する", enabled=True)
+        result = screen(modal="Popup_MileageResult")
+        put(result.popup, "Text", "装備を自動分解しました")
+        put(result.popup, "Box/Popup_Close", enabled=True)
+        ctx = context(full, prompt, result, reward("Popup_Rewards", "FullScreenButton"), empty)
+        rewards.idle(ctx)
+        self.assertEqual(ctx.steps, 4)
+        put(prompt.popup, "Box/TextTitle", "分解確認")
+        self.assertIsNone(ui.equipment_notice(prompt))
 
-    print("\nALL PASS")
+    def test_missions_recheck_after_level_up(self):
+        active, done = screen(), screen()
+        for s in (active, done):
+            put(s.ui, rewards.BULK, enabled=s is active)
+            put(s.ui, "MultiScrollerV")
+        level = screen(modal="Popup_PlayerLvUpStamina")
+        put(level.popup, "Box/Parent/FullScreenCloseButton", enabled=True)
+        ctx = context(active, received(), level, active, received(), done)
+        self.assertIn("2 轮", rewards.collect(ctx, active))
+        self.assertEqual(ctx.steps, 5)
+
+    def test_failed_stage_sweeps_actual_balance_including_refunds(self):
+        for left in (3, 2):
+            first = force_card(55, 3)
+            start = screen("UnionRequest", forces.SORTIE)
+            diff = put(start.popup, "Box/Contents/Amount_Comparison_Light/Comparison")
+            put(diff, "ValueBefore", "3")
+            put(diff, "ValueAfter", "2")
+            put(start.popup, forces.CONFIRM, enabled=True)
+            ctx = context(first, force_detail(3), start, force_card(55, left), force_detail(left),
+                          sweep(54, left, 1), sweep(54, left, left), reward(), force_card(55, 0))
+            with patch.object(forces, "fight", return_value=False) as fight:
+                _, won, lost, swept = forces.finish_country(ctx, first, "List_Country_A")
+            self.assertEqual((won, lost, swept), (0, 1, left))
+            fight.assert_called_once()
+            self.assertFalse(any("Retry" in a for a in ctx.device.actions))
+
+    def test_cleared_force_only_sweeps(self):
+        first = force_card(80, 3)
+        ctx = context(first, sweep(80, 3, 1), sweep(80, 3, 3), reward(), force_card(80, 0))
+        with patch.object(forces, "fight") as fight:
+            self.assertEqual(forces.finish_country(ctx, first, "List_Country_A")[1:], (0, 0, 3))
+        fight.assert_not_called()
+
+    def test_sweep_refuses_wrong_stage_or_balance(self):
+        card = forces.Force("A", "STAGE55", 3)
+        for confirm in (sweep(55, 3, 3), sweep(54, 2, 2)):
+            ctx = context(confirm)
+            with self.assertRaises(ui.DailyError):
+                forces.sweep(ctx, confirm, card, previous=True)
+            self.assertFalse(ctx.device.actions)
+
+    def test_read_clear_reward_instead_of_drop_icons(self):
+        root = {"name": "CellView(Clone)"}
+        card = put(root, "EncounterQuestList")
+        put(card, "QuestName/TextTitle", "目标")
+        put(card, "Rewards/Item/Value", "×3")
+        put(card, "Drop/Value", "×2")
+        put(card, "Button_Challenge", enabled=True)
+        put(card, "Button_Challenge/RootUI/Parts/Label", "3/3")
+        self.assertFalse(expedition.read_quest(root, 0)[0].skip)
+        put(card, "Button_Challenge/RootUI/Parts/SkipBadge")
+        q, _ = expedition.read_quest(root, 0)
+        self.assertEqual((q.amount, q.skip, q.left), (3, True, 3))
+
+    def test_complete_scan_before_choosing_and_deduplicate_overlap(self):
+        q = expedition.Quest
+        a, b = q("A", 2, True, 3, 200), q("B", 2, False, 3, 560)
+        c, d = q("C", 3, True, 3, 1280), q("D", 3, False, 3, 1650)
+        pages = [[a, b], [b, c], [c, d]]
+        with patch.object(expedition, "bounds", side_effect=lambda i: (i * 700, (2-i) * 700)), \
+                patch.object(expedition, "cards", side_effect=lambda i: [(x, {}) for x in pages[i]]), \
+                patch.object(expedition, "slide", side_effect=lambda ctx, i, dx: i+1):
+            self.assertEqual(expedition.scan(context(), 0, 4), (2, d))
+            with self.assertRaises(ui.DailyError):
+                expedition.scan(context(), 0, 5)
+        self.assertLess(c.priority(), b.priority())
+
+    def test_no_exploration_recovery_or_skip_with_zero_attempts(self):
+        s = screen("IdleExploration", "Popup_Confirm_SkipSimple")
+        put(s.popup, "Box/Contents/Text", "クエストをスキップします。")
+        put(s.popup, "Box/Contents/Charenge", "挑戦回数【0/3】")
+        put(s.popup, "Popup_ButtonSet2/Button_Confirm", enabled=True)
+        ctx = context(s)
+        with self.assertRaises(ui.DailyError):
+            combat.collect_skip(ctx, s, 0)
+        self.assertFalse(ctx.device.actions)
+
+    def test_intercept_uses_shared_controller_and_selected_strategy(self):
+        for strategy in BattleStrategy:
+            ctx = context()
+            ctx.strategy = strategy
+            with patch.object(intercept, "play_battle", return_value=6) as play:
+                self.assertEqual(intercept.battle(ctx), 6)
+            self.assertEqual(play.call_args.args[1](), strategy)
+            self.assertEqual(play.call_args.kwargs["result_scene"], "DisasterResult")
+
+    def test_tavern_saves_conversions_and_then_prioritizes_all_great(self):
+        p = tavern.Preview
+        empty = (0,) * 9
+        drink = (2,) * 9
+        good = (3,) * 9
+        great = (7,) * 9
+        # 开头三间局部转换暂时分高，消耗了关键提案却很难再补全其余房间。
+        self.assertGreater(p(100, empty).rank(empty, 2, True),
+                           p(500, (3,)*3 + (0,)*6, True).rank(empty, 2, True))
+        self.assertGreater(p(204, drink).rank(empty, 1, False),
+                           p(400, (1,) + (0,)*8).rank(empty, 1, False))
+        # 第三回合才来 5% 时，转换铺到全体仍优于 3 间局部加分。
+        self.assertGreater(p(702, good, True).rank(drink, 3, True),
+                           p(1350, drink).rank(drink, 3, True))
+        self.assertGreater(p(2800, great, True).rank(good, 4, True),
+                           p(3200, good).rank(good, 4, True))
+        self.assertGreater(p(4150, great).rank(great, 5, True),
+                           p(1660, great).rank(great, 5, True))
+
+    def test_tavern_preview_does_not_leak_between_cards(self):
+        s = screen("Tavern")
+        root = put(s.ui, tavern.TOP)
+        for i in range(9):
+            card = put(root, f"Room/{i}/TavernCast/Button/RootUI/Set/Anim/Game/Card")
+            put(card, "Wait/FloorFrame")
+            put(card, "PlusInDrink/FloorFrame")
+        plan = tavern.Plan()
+        self.assertEqual(plan.preview(s, True).board, (6,)*9)
+        self.assertEqual(plan.board, (0,)*9)
+        plan.board = (1,)*9
+        self.assertEqual(plan.preview(s, True).great, 9)
+
+    def test_tavern_never_reopens_with_tickets(self):
+        s = screen("Tavern")
+        put(s.ui, tavern.TOP + "/ButtonSet/Button_GameStart/Closed", "恢复营业", enabled=True)
+        ctx = context(s)
+        self.assertIn("今日已营业", tavern.run(ctx))
+        self.assertEqual(ctx.steps, 0)
 
 
 if __name__ == "__main__":
-    main()
+    unittest.main()

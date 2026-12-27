@@ -8,10 +8,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from dotabyss_agent import runner
+from dotabyss_agent import custom_runner as runner
 from dotabyss_agent.evolution import EvolutionError
 from dotabyss_agent.execution import ExecutionResult, ExecutionStatus
-from dotabyss_agent.routines import ROUTINES, SweepSession, run_routine
+from dotabyss_agent.routines import ROUTINES, run_routine
 
 
 def check(condition, label):
@@ -69,8 +69,8 @@ def main():
         else:
             ROUTINES["contract_test"] = old_test_routine
 
-    check(SweepSession(0).checkpoint()["detail"] == "总超时",
-          "三类 sweep 共用同一超时/停止生命周期")
+    check("generic_sweep" in ROUTINES and "forces_sweep" not in ROUTINES,
+          "教学模式只保留通用编排，不再注册旧日常流程")
 
     old_load = runner.load_tasks
     old_precondition = runner.check_precondition
