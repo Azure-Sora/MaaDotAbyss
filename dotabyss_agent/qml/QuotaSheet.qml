@@ -26,7 +26,7 @@ Sheet {
         property alias value: step.value
         Layout.fillWidth: true
         spacing: 10
-        Rectangle { implicitWidth: 10; implicitHeight: 10; radius: 5; color: row.modelData.tint }
+        CodeGem { tint: row.modelData.tint; Layout.leftMargin: 2 }
         LabelText { Layout.fillWidth: true; text: row.modelData.name + "色代码"; color: Theme.strong }
         Stepper {
             id: step

@@ -125,6 +125,48 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(self.prefs.daily["checked"], IDS)
         self.factory.assert_not_called()
 
+    def test_art_and_compact_layout(self):
+        # 图片来自本地，所有勾选行和策略在最小窗口都无需滚动。
+        atlas = self.item("journeys")
+        self.assertGreater(atlas.property("sourceSize").width(), 0)
+        self.assertEqual(atlas.property("band"), 0)
+        for width, height in ((930, 600), (1120, 730), (1460, 900)):
+            self.window.resize(width, height)
+            self.settle()
+            bottom = 0
+            for key in IDS:
+                row = self.item("task-" + key)
+                self.assertTrue(self.item("task-icon-" + key).property("ready"), key)
+                rect = row.mapRectToScene(row.boundingRect())
+                self.assertGreaterEqual(rect.top(), bottom)
+                self.assertLessEqual(rect.bottom(), height)
+                self.assertGreaterEqual(rect.height(), 39)
+                bottom = rect.bottom()
+            for key in ("daily", "refresh", "classic", "history", "settings"):
+                self.assertFalse(self.item("label-" + key).property("truncated"), key)
+        for key, band in (("refresh", 1), ("classic", 2), ("daily", 0)):
+            self.click("nav-" + key)
+            self.assertIs(self.item("journeys"), atlas)
+            self.assertEqual(atlas.property("band"), band)
+        self.click("nav-history")
+        workshop = self.item("workshop")
+        self.until(lambda: workshop.property("sourceSize").width() > 0)
+        self.click("connection")
+        self.assertEqual(self.window.property("pageKey"), "settings")
+        self.assertIs(self.item("workshop"), workshop)
+        self.click("settings-tab-1")
+        self.click("connection")
+        self.item("add-service")
+        self.factory.assert_not_called()
+
+    def test_boss_floor_route(self):
+        self.click("nav-refresh")
+        for i in (0, 2, 1):
+            self.click(f"target-{i}")
+            self.assertEqual(Preferences(self.root).abyss["refresh"]["target"], (i + 1) * 10)
+            self.assertTrue(self.item(f"target-{i}").property("current"))
+        self.factory.assert_not_called()
+
     def test_abyss_parameters_and_cancel(self):
         self.click("nav-refresh")
         self.click("target-2")
@@ -224,6 +266,12 @@ class WindowTest(unittest.TestCase):
                 self.until(lambda: bool(self.desk.preview))
                 self.assertTrue(self.item("preview").property("source").toString().startswith("image://game/"))
                 self.assertEqual(self.desk.run["ledger"]["floor"], 10)
+                meter = self.item("run-meter")
+                self.assertEqual(meter.property("step"), 10)
+                self.assertEqual(meter.property("position"), 10)
+                self.assertEqual(meter.property("goal"), self.prefs.abyss[key]["target"])
+                self.assertFalse(self.item("label-" + key).property("truncated"))
+                self.assertRegex(self.item("heading-subtitle").property("text"), r"已运行 \d+:\d\d")
                 old_id = self.desk.run["id"]
                 self.pick("live-strategy", Qt.Key_Down)
                 self.assertEqual(self.engine.status()["strategy"], "collapse")
@@ -257,6 +305,8 @@ class WindowTest(unittest.TestCase):
             EngineCommands(self.engine, self.desk.requestQuit.emit).run({"all": True})
             self.settle()
             self.item("live")
+            self.assertEqual(self.item("run-meter").property("step"), 1)
+            self.assertEqual(self.item("run-meter").property("goal"), len(IDS))
             self.window.close()
             self.settle()
             self.assertTrue(self.window.isVisible())

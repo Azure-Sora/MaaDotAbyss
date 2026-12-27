@@ -1,37 +1,34 @@
 import QtQuick
-import QtQuick.Shapes
+import QtQuick.Layouts
 
-Row {
-    spacing: 10
-    Shape {
-        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
-        layer.samples: 4
-        layer.smooth: true
-        width: 34
-        height: 34
-        ShapePath {
-            strokeWidth: -1
-            fillColor: Theme.mint
-            fillRule: ShapePath.OddEvenFill
-            PathSvg { path: "M17 2 33 10 17 18 1 10Z M17 7.5 12 10 17 12.5 22 10Z" }
-        }
-        ShapePath {
-            strokeWidth: -1
-            fillColor: "#419b95"
-            PathSvg { path: "M1.5 14.5 15.5 21.5 15.5 31 1.5 22Z" }
-        }
-        ShapePath {
-            strokeWidth: -1
-            fillColor: "#62cbb9"
-            PathSvg { path: "M32.5 14.5 18.5 21.5 18.5 31 32.5 22Z" }
-        }
+RowLayout {
+    id: brand
+    property bool compact: false
+    spacing: 9
+    Image {
+        source: "../../packaging/icon.png"
+        sourceSize.width: 128
+        Layout.preferredWidth: brand.compact ? 40 : 46
+        Layout.preferredHeight: brand.compact ? 40 : 46
+        fillMode: Image.PreserveAspectFit
+        mipmap: true
     }
-    LabelText {
-        text: "DotAbyss"
-        height: 33
-        color: Theme.strong
-        font.pixelSize: 20
-        font.weight: Font.Bold
-        font.family: "Segoe UI"
+    ColumnLayout {
+        spacing: 1
+        LabelText {
+            text: "DotAbyss"
+            color: Theme.cream
+            font.pixelSize: brand.compact ? 19 : 21
+            font.weight: Font.Bold
+            font.family: "Segoe UI"
+        }
+        LabelText {
+            text: "GAME ASSISTANT"
+            font.family: "Segoe UI"
+            font.weight: Font.DemiBold
+            font.pixelSize: 9
+            font.letterSpacing: brand.compact ? 1.1 : 1.4
+            color: Theme.muted
+        }
     }
 }

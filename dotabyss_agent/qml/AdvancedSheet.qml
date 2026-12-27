@@ -22,7 +22,7 @@ Sheet {
         LabelText { Layout.fillWidth: true; text: "持码格数上限" }
         Stepper { id: slots; objectName: "code-limit"; to: sheet.page.old ? 99 : 10; Accessible.name: "持码格数" }
     }
-    Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border; Layout.topMargin: 6; Layout.bottomMargin: 6 }
+    Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border; Layout.topMargin: 6; Layout.bottomMargin: 6 }
     RowLayout {
         Layout.fillWidth: true
         LabelText { Layout.fillWidth: true; text: "辅助识别" }
@@ -57,7 +57,7 @@ Sheet {
         implicitHeight: 36
         contentItem: RowLayout {
             spacing: 10
-            CheckMark { selected: rescue.checked; border.color: rescue.visualFocus || selected ? Theme.mint : "#657487" }
+            CheckMark { selected: rescue.checked; highlight: rescue.visualFocus }
             LabelText { text: rescue.text; color: Theme.text; Layout.fillWidth: true }
         }
     }

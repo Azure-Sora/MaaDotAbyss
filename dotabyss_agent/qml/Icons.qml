@@ -2,21 +2,19 @@ pragma Singleton
 import QtQuick
 
 QtObject {
+    // relics.png 以 4 × 4 排列。按任务 ID 查找，不依赖清单当前的顺序。
+    readonly property var sprites: ({
+        claim_idle_reward: 0, claim_gifts: 1, adventure_forces: 2, adventure_intercept: 3,
+        expedition: 4, daily_pack: 5, tavern: 6, claim_missions: 7,
+        peak: 8, collapse: 9, portal: 10, codes: 11,
+        settings: 12, daily: 13, refresh: 14, classic: 15
+    })
     readonly property var paths: ({
-        tasks: "M19 12v7q0 2-2 2H5q-2 0-2-2V7q0-2 2-2h8 M8 11l4 4L21 5",
-        abyss: "M12 2 22 7 12 12 2 7Z M2 12l10 5 10-5 M2 17l10 5 10-5",
-        flag: "M5 22V3h15l-3.8 5L20 13H5",
-        history: "M3 4v5h5 M3.5 9A9 9 0 1 1 3 15 M12 7v5l3.5 2",
-        settings: "M19.6 9.3 19.9 10.2 22.2 10.6 22.2 13.4 19.9 13.8 19.3 15.5 18.8 16.3 20.2 18.2 18.2 20.2 16.3 18.8 14.7 19.6 13.8 19.9 13.4 22.2 10.6 22.2 10.2 19.9 8.5 19.3 7.7 18.8 5.8 20.2 3.8 18.2 5.2 16.3 4.4 14.7 4.1 13.8 1.8 13.4 1.8 10.6 4.1 10.2 4.7 8.5 5.2 7.7 3.8 5.8 5.8 3.8 7.7 5.2 9.3 4.4 10.2 4.1 10.6 1.8 13.4 1.8 13.8 4.1 15.5 4.7 16.3 5.2 18.2 3.8 20.2 5.8 18.8 7.7Z M15.4 12a3.4 3.4 0 1 1-6.8 0 3.4 3.4 0 1 1 6.8 0",
-        timer: "M20.5 13.5a8.5 8.5 0 1 1-17 0 8.5 8.5 0 1 1 17 0 M10 2h4 M12 9v5l3 1.5 M18.5 7 20 5",
-        mail: "M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2Z M2 6l10 7L22 6",
-        game: "M8 6h8q4 0 5 5l1 5q.2 3-2.5 3L15 16H9l-4.5 3Q1.8 19 2 16l1-5q1-5 5-5Z M6 11h4 M8 9v4 M15.5 12h.2 M18 10h.2",
-        compass: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M17 7l-3 7-7 3 3-7Z",
-        cart: "M1.5 3H5l3 12h11l2.5-9H6 M11 20a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0 M20 20a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
-        coffee: "M3 8h14v6a6 6 0 0 1-6 6H9a6 6 0 0 1-6-6Z M17 9h2a3 3 0 0 1 0 6h-2 M6 2v2 M10 2v2 M14 2v2",
-        award: "M12 18H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4 M6 8h8 M6 12h4 M21 14.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0 M15.5 17.5V22l2-1.4 2 1.4v-4.5",
-        grid: "M3 3h7v7H3Z M14 3h7v7h-7Z M3 14h7v7H3Z M14 14h7v7h-7Z",
-        turn: "M7 5l-5 5 5 5 M2 10h13a6 6 0 0 1 0 12h-3",
+        coin: "M12 2a10 10 0 1 1 0 20 10 10 0 1 1 0-20 M12 6l4 6-4 6-4-6Z",
+        erosion: "M12 2C9 7 4 11 4 14a8 8 0 0 0 16 0c0-3-5-7-8-12ZM9 10c0 2 6 2 6 5 0 4-6 3-6 0",
+        key: "M16 2a6 6 0 1 0 0 12 6 6 0 1 0 0-12 M12 12 3 21H2v-4l2-2h3v-3l3-3 M17 6h.5",
+        fallen: "M12 21 4 13C-2 5 7 1 11 5l1 1 1-1c4-4 13 0 7 8Z M14 5l-4 6h4l-3 5",
+        slots: "M9 7h12v14H9ZM6 18H3V3h13v1M15 10l3 4-3 4-3-4Z",
         play: "M5 3.8Q5 2 7 3l14 8q1.5 1 0 2L7 21q-2 1-2-.8Z",
         stop: "M5 5h14v14H5Z",
         check: "M4 12l5 5L20 6",
@@ -24,14 +22,10 @@ QtObject {
         minus: "M5 12h14",
         down: "M6 9l6 6 6-6",
         right: "M9 5l7 7-7 7",
-        left: "M15 5l-7 7 7 7",
         close: "M5 5l14 14 M19 5 5 19",
         info: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 11v6 M12 7v.5",
         save: "M3 4q0-1 1-1h12l5 5v12q0 1-1 1H4q-1 0-1-1Z M7 3v6h9V3 M7 21v-7h10v7",
-        log: "M5 3h14q1 0 1 1v16q0 1-1 1H5q-1 0-1-1V4q0-1 1-1Z M8 8h8 M8 12h8 M8 16h5",
         copy: "M9 9h12v12H9Z M15 5V3H3v12h2",
-        rows: "M4 6h16 M4 12h16 M4 18h16",
-        chart: "M4 4v16h17 M9 15V9 M14 15V5 M19 15v-4",
         screen: "M2 4h20v13H2Z M8 21h8 M12 17v4",
         edit: "M16 4l4 4 M4 20l1-5L17 3q1-1 2 0l2 2q1 1 0 2L9 19Z M13 21h8",
         trash: "M3 6h18 M9 6V3h6v3 M5 6l1 15h12l1-15 M10 10v7 M14 10v7",

@@ -26,9 +26,9 @@ ComboBox {
         font.pixelSize: 13
     }
     background: Rectangle {
-        radius: 7
-        color: control.hovered ? "#303945" : Theme.raised
-        border.color: control.visualFocus || control.down ? Theme.mint : "#394350"
+        radius: 5
+        color: control.hovered ? Theme.border : Theme.raised
+        border.color: control.visualFocus || control.down ? Theme.gold : Theme.outline
     }
     delegate: ItemDelegate {
         id: row
@@ -40,12 +40,12 @@ ComboBox {
         highlighted: control.highlightedIndex === index
         contentItem: LabelText {
             text: control.textAt(row.index)
-            color: row.index === control.currentIndex ? Theme.mint : Theme.strong
+            color: row.index === control.currentIndex ? Theme.gold : Theme.strong
             font.pixelSize: 13
         }
         background: Rectangle {
             radius: 5
-            color: row.highlighted || row.hovered ? "#333f4e" : "transparent"
+            color: row.highlighted || row.hovered ? Theme.hover : "transparent"
             Glyph {
                 anchors.right: parent.right
                 anchors.rightMargin: 10
@@ -53,7 +53,7 @@ ComboBox {
                 visible: row.index === control.currentIndex
                 name: "check"
                 size: 15
-                color: Theme.mint
+                color: Theme.gold
             }
         }
     }
@@ -72,6 +72,6 @@ ComboBox {
             boundsBehavior: Flickable.StopAtBounds
             ScrollIndicator.vertical: ScrollIndicator {}
         }
-        background: Rectangle { color: "#232b35"; radius: 9; border.color: "#43505f" }
+        background: Rectangle { color: Theme.panel; radius: 6; border.color: Theme.outline }
     }
 }

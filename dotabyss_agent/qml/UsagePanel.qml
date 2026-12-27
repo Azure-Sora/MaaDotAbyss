@@ -62,7 +62,7 @@ ColumnLayout {
                         text: parent.modelData[1]
                         font.pixelSize: panel.shell.narrow ? 18 : 21
                         font.weight: Font.DemiBold
-                        color: parent.index === 1 ? Theme.mint : parent.index === 4 && panel.total.fail ? Theme.red : Theme.strong
+                        color: parent.index === 1 ? Theme.gold : parent.index === 4 && panel.total.fail ? Theme.red : Theme.strong
                     }
                 }
             }
@@ -118,7 +118,7 @@ ColumnLayout {
                 cells: panel.detail ? ["时间与用途", "模型", "结果", "耗时", "Token"]
                     : [["模型与服务", "用途", "日期"][panel.tab], "调用", "失败", "平均耗时", "Token"]
             }
-            Rectangle { height: 1; Layout.fillWidth: true; color: Theme.border }
+            Rectangle { implicitHeight: 1; Layout.fillWidth: true; color: Theme.border }
             ListView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true

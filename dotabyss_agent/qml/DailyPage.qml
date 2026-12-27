@@ -7,7 +7,7 @@ TaskPage {
     id: page
     key: "daily"
     title: "清日常"
-    summary: "从游戏主页按顺序执行，只使用免费次数。"
+    summary: "从游戏主页开始，仅使用免费次数"
     readonly property var cfg: app.options.daily
     readonly property var selected: cfg.checked
     readonly property var tasks: app.tasks
@@ -15,9 +15,6 @@ TaskPage {
     readonly property int gap: shell.narrow ? 16 : 22
     readonly property int titleWidth: shell.narrow ? 151 : 180
     readonly property int endWidth: shell.narrow ? 96 : 116
-    readonly property var icons: ["timer", "mail", "flag", "game", "compass", "cart", "coffee", "award"]
-    readonly property var colors: [Theme.blue, Theme.lilac, Theme.amber, Theme.amber, Theme.amber,
-                                   Theme.blue, Theme.lilac, Theme.blue]
     ready: selected.length > 0
     startText: ready ? "开始执行  " + selected.length + " 项" : "请选择任务"
 
@@ -46,12 +43,22 @@ TaskPage {
     }
 
     idle: ColumnLayout {
-        spacing: 12
+        spacing: page.shell.compact ? 5 : 9
         Panel {
             id: table
             Layout.fillWidth: true
             Layout.fillHeight: true
-            readonly property int header: 42
+            readonly property int header: page.shell.compact ? 36 : 42
+            Rectangle {
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.margins: 1
+                height: table.header
+                topLeftRadius: Theme.radius - 1
+                topRightRadius: Theme.radius - 1
+                color: "#232e46"
+            }
             Column {
                 anchors.fill: parent
                 anchors.margins: 1
@@ -77,16 +84,16 @@ TaskPage {
                             CheckMark {
                                 selected: page.all
                                 partial: !page.all && page.ready
-                                border.color: allButton.visualFocus || selected || partial ? Theme.mint : "#657487"
+                                highlight: allButton.visualFocus || allButton.hovered
                             }
                             LabelText {
-                                text: "全选"; color: allButton.hovered || allButton.visualFocus ? Theme.mint : Theme.muted
+                                text: "全选"; color: allButton.hovered || allButton.visualFocus ? Theme.gold : Theme.text
                                 font.pixelSize: 13; Layout.fillWidth: true
                             }
                         }
                     }
-                    LabelText { text: "执行规则"; font.pixelSize: 13; color: Theme.muted; Layout.fillWidth: true }
-                    LabelText { text: "上次结果"; font.pixelSize: 13; color: Theme.muted }
+                    LabelText { text: "执行规则"; font.pixelSize: 13; color: Theme.text; Layout.fillWidth: true }
+                    LabelText { text: "上次结果"; font.pixelSize: 13; color: Theme.text }
                 }
                 Repeater {
                     model: page.tasks
@@ -111,28 +118,38 @@ TaskPage {
                         HoverHandler { cursorShape: Qt.PointingHandCursor }
                         onClicked: page.toggle(modelData.id)
                         background: Rectangle {
-                            color: row.hovered || row.visualFocus ? Theme.hover : "transparent"
-                            radius: row.index === page.tasks.length - 1 ? 10 : 0
-                            border.color: row.visualFocus ? Theme.mint : "transparent"
-                            Rectangle { height: 1; width: parent.width; color: row.index === 0 ? Theme.border : Theme.subtle }
+                            color: row.hovered || row.visualFocus ? Theme.hover
+                                : !row.chosen ? "#141b2b" : row.index % 2 === 0 ? Theme.panel : "#1d263b"
+                            bottomLeftRadius: row.index === page.tasks.length - 1 ? Theme.radius - 1 : 0
+                            bottomRightRadius: bottomLeftRadius
+                            border.color: row.visualFocus ? Theme.gold : "transparent"
+                            Behavior on color { ColorAnimation { duration: 100 } }
+                            Rectangle {
+                                height: 1
+                                width: parent.width
+                                color: row.index === 0 ? Theme.border : Theme.subtle
+                            }
                         }
                         contentItem: RowLayout {
                             spacing: 0
-                            CheckMark { selected: row.chosen; Layout.rightMargin: 20 }
+                            CheckMark { selected: row.chosen; highlight: row.hovered; Layout.rightMargin: 20 }
                             RowLayout {
                                 Layout.preferredWidth: page.titleWidth
                                 Layout.maximumWidth: page.titleWidth
                                 spacing: 12
-                                IconTile {
-                                    glyph: page.icons[row.index]
-                                    tint: page.colors[row.index]
-                                    opacity: row.chosen ? 1 : 0.65
-                                    implicitHeight: 33
+                                Relic {
+                                    objectName: "task-icon-" + row.modelData.id
+                                    name: row.modelData.id
+                                    size: page.shell.compact ? 32 : 36
+                                    opacity: row.chosen ? 1 : 0.44
+                                    scale: row.down ? 0.9 : row.hovered ? 1.09 : 1
+                                    Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
                                 }
                                 LabelText {
                                     Layout.fillWidth: true
                                     text: row.modelData.name
                                     color: row.chosen ? Theme.strong : Theme.muted
+                                    font.pixelSize: page.shell.narrow ? 14 : 15
                                     font.weight: Font.DemiBold
                                 }
                             }
@@ -156,7 +173,7 @@ TaskPage {
                             LabelText {
                                 Layout.preferredWidth: page.endWidth
                                 text: page.shortResult(row.result)
-                                color: !row.result ? Theme.dim : row.result.status === "done" ? Theme.text : Theme.statusColor(row.result.status)
+                                color: row.result ? Theme.statusColor(row.result.status) : Theme.dim
                                 horizontalAlignment: Text.AlignRight
                                 font.pixelSize: 13
                                 HoverHandler { id: resultHover }

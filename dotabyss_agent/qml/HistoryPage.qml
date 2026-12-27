@@ -10,8 +10,9 @@ ColumnLayout {
     objectName: "history"
     spacing: 0
     PageHeading {
+        shell: page.shell
         title: "运行记录"
-        subtitle: "保留最近 30 次运行。选择一条记录可查看详细日志。"
+        subtitle: "保留最近 30 次，点击记录查看日志"
         AppButton {
             visible: page.shell.busy
             kind: "normal"; glyph: "right"; trailing: true
@@ -26,7 +27,7 @@ ColumnLayout {
             anchors.centerIn: parent
             visible: !page.records.length
             spacing: 10
-            IconTile { glyph: "history"; implicitHeight: 44; Layout.alignment: Qt.AlignHCenter }
+            Relic { name: "daily"; size: 62; Layout.alignment: Qt.AlignHCenter }
             LabelText {
                 text: "还没有运行记录"
                 font.pixelSize: 17; font.weight: Font.DemiBold; color: Theme.strong
@@ -59,15 +60,12 @@ ColumnLayout {
                 background: Rectangle {
                     radius: 8
                     color: entry.hovered ? Theme.hover : "transparent"
-                    border.color: entry.visualFocus ? Theme.mint : "transparent"
+                    border.color: entry.visualFocus ? Theme.gold : "transparent"
                     Rectangle { height: 1; color: Theme.subtle; width: parent.width; visible: entry.index > 0 }
                 }
                 contentItem: RowLayout {
                     spacing: 15
-                    IconTile {
-                        glyph: entry.modelData.owner === "daily" ? "tasks" : entry.modelData.owner === "refresh" ? "abyss" : "flag"
-                        tint: entry.modelData.owner === "daily" ? Theme.mint : entry.modelData.owner === "refresh" ? Theme.blue : Theme.lilac
-                    }
+                    Relic { name: entry.modelData.owner; size: 39 }
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 5
@@ -79,12 +77,18 @@ ColumnLayout {
                         LabelText { Layout.fillWidth: true; text: entry.modelData.detail; color: Theme.text; font.pixelSize: 13 }
                     }
                     LabelText { text: Theme.duration(entry.modelData.duration); color: Theme.muted; font.pixelSize: 13 }
-                    LabelText {
-                        Layout.preferredWidth: 74
-                        horizontalAlignment: Text.AlignRight
-                        text: Theme.statusText(entry.modelData.status)
-                        color: Theme.statusColor(entry.modelData.status)
-                        font.pixelSize: 13
+                    Rectangle {
+                        implicitWidth: 83
+                        implicitHeight: 27
+                        radius: 4
+                        readonly property color tint: Theme.statusColor(entry.modelData.status)
+                        color: Theme.wash(tint, 0.12)
+                        LabelText {
+                            anchors.centerIn: parent
+                            text: Theme.statusText(entry.modelData.status)
+                            color: parent.tint
+                            font.pixelSize: 13
+                        }
                     }
                     Glyph { name: "right"; color: Theme.muted; size: 16 }
                 }

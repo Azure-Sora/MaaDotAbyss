@@ -5,14 +5,14 @@ import QtQuick.Layouts
 RowLayout {
     id: counts
     required property var values
-    spacing: 14
+    spacing: 19
     Repeater {
         model: Theme.codes
         RowLayout {
             required property var modelData
-            spacing: 6
-            Rectangle { implicitWidth: 8; implicitHeight: 8; radius: 4; color: parent.modelData.tint }
-            LabelText { text: parent.modelData.name + " " + (counts.values[parent.modelData.id] ?? "—") }
+            spacing: 8
+            CodeGem { tint: parent.modelData.tint }
+            LabelText { color: Theme.strong; text: parent.modelData.name + " " + (counts.values[parent.modelData.id] ?? "—") }
         }
     }
 }

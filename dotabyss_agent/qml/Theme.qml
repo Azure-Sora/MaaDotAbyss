@@ -2,25 +2,29 @@ pragma Singleton
 import QtQuick
 
 QtObject {
-    readonly property color base: "#15191f"
-    readonly property color rail: "#101419"
-    readonly property color panel: "#1d232b"
-    readonly property color raised: "#262d36"
-    readonly property color hover: "#252d36"
-    readonly property color border: "#303945"
-    readonly property color subtle: "#2b333e"
-    readonly property color strong: "#f1f5fa"
-    readonly property color text: "#c2cdda"
-    readonly property color muted: "#96a5b8"
-    readonly property color dim: "#768598"
-    readonly property color mint: "#78ecda"
-    readonly property color ink: "#0c302d"
-    readonly property color selected: "#1b3534"
-    readonly property color amber: "#f6bc72"
-    readonly property color red: "#ff9398"
-    readonly property color blue: "#82baff"
-    readonly property color lilac: "#bea4fc"
-    readonly property int radius: 12
+    readonly property color base: "#101525"
+    readonly property color rail: "#0e1322"
+    readonly property color panel: "#1b2337"
+    readonly property color raised: "#29334b"
+    readonly property color hover: "#293650"
+    readonly property color border: "#36425b"
+    readonly property color subtle: "#2c374e"
+    readonly property color outline: "#475774"
+    readonly property color strong: "#f5f6ff"
+    readonly property color text: "#cbd4e8"
+    readonly property color muted: "#a1b0cb"
+    readonly property color dim: "#7888a6"
+    readonly property color gold: "#ffda91"
+    readonly property color goldInk: "#41290b"
+    readonly property color cream: "#fff3d7"
+    readonly property color mint: "#75e5c0"
+    readonly property color ink: "#112339"
+    readonly property color selected: "#38323a"
+    readonly property color amber: "#ffbf78"
+    readonly property color red: "#ff979c"
+    readonly property color blue: "#8abefc"
+    readonly property color lilac: "#ceafff"
+    readonly property int radius: 8
     readonly property var strategies: ["自动战斗", "崩坏连打"]
     readonly property var codes: [
         { id: "safe", name: "蓝", tint: "#76baff" },
@@ -47,6 +51,11 @@ QtObject {
         if (["stopped", "incomplete"].includes(status)) return muted
         if (["failed", "defeated", "blocked", "error"].includes(status)) return red
         return amber
+    }
+    function elapsed(seconds) {
+        const h = Math.floor(seconds / 3600)
+        const two = n => String(n).padStart(2, "0")
+        return (h ? two(h) + ":" : "") + two(Math.floor(seconds / 60) % 60) + ":" + two(seconds % 60)
     }
     function duration(seconds) {
         const m = Math.floor(seconds / 60)

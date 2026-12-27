@@ -17,8 +17,8 @@ SpinBox {
         text: control.displayText
         font.pixelSize: 14
         color: Theme.strong
-        selectionColor: Theme.mint
-        selectedTextColor: Theme.ink
+        selectionColor: Theme.gold
+        selectedTextColor: Theme.goldInk
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         selectByMouse: true
@@ -27,9 +27,9 @@ SpinBox {
         onActiveFocusChanged: if (activeFocus) selectAll()
     }
     background: Rectangle {
-        radius: 7
+        radius: 5
         color: Theme.raised
-        border.color: control.activeFocus ? Theme.mint : "#394350"
+        border.color: control.activeFocus ? Theme.gold : Theme.outline
     }
     component Step: Rectangle {
         property bool increase: false
@@ -38,7 +38,7 @@ SpinBox {
         width: 31
         x: increase ? control.width - width - 2 : 2
         radius: 5
-        color: (increase ? control.up.hovered : control.down.hovered) ? "#394452" : "transparent"
+        color: (increase ? control.up.hovered : control.down.hovered) ? Theme.outline : "transparent"
         Glyph {
             anchors.centerIn: parent
             name: parent.increase ? "plus" : "minus"

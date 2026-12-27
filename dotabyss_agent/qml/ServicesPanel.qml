@@ -56,7 +56,7 @@ ColumnLayout {
                     onClicked: editor.show({})
                 }
             }
-            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
             LabelText {
                 Layout.fillWidth: true
                 visible: panel.app.modelProblem !== "" || panel.shell.busy

@@ -14,7 +14,7 @@ ColumnLayout {
     readonly property bool compact: height < 540
     readonly property int position: daily ? run.results.length : (stats.floor ?? 0)
     readonly property int goal: daily ? run.ids.length : run.target
-    readonly property int gap: shell.narrow ? 15 : 19
+    readonly property int gap: compact || shell.narrow ? 14 : 18
     readonly property var queue: app.tasks.filter(t => run.ids.includes(t.id))
     objectName: "live"
     spacing: 15
@@ -22,7 +22,7 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         Layout.fillHeight: false
-        Layout.preferredHeight: Math.min(440, Math.max(266, Math.round(live.height * 0.57)))
+        Layout.preferredHeight: Math.min(474, Math.max(270, Math.round(live.height * 0.56)))
         spacing: 15
         Panel {
             Layout.fillWidth: true
@@ -32,10 +32,30 @@ ColumnLayout {
                 id: frame
                 objectName: "preview"
                 anchors.fill: parent
-                anchors.margins: 6
+                anchors.margins: 9
                 cache: false
                 fillMode: Image.PreserveAspectFit
                 source: live.app.preview
+            }
+            // 四角只沿着等比预览的外侧，保留游戏 HUD 的全部像素。
+            Item {
+                anchors.centerIn: frame
+                width: frame.paintedWidth + 8
+                height: frame.paintedHeight + 8
+                visible: frame.status === Image.Ready
+                Repeater {
+                    model: 4
+                    Item {
+                        required property int index
+                        width: 14
+                        height: width
+                        x: index % 2 ? parent.width - width : 0
+                        y: index > 1 ? parent.height - height : 0
+                        rotation: [0, 90, 270, 180][index]
+                        Rectangle { width: parent.width; height: 2; color: "#c4ac82" }
+                        Rectangle { height: parent.height; width: 2; color: "#c4ac82" }
+                    }
+                }
             }
             ColumnLayout {
                 anchors.centerIn: parent
@@ -67,22 +87,16 @@ ColumnLayout {
                     LabelText {
                         font.pixelSize: 15
                         font.weight: Font.DemiBold
-                        color: Theme.mint
+                        color: Theme.gold
                         text: (live.daily || live.known ? live.position : "—") + "  /  " + live.goal + (live.daily ? " 项" : " 层")
                     }
                 }
-                Rectangle {
+                RunMeter {
+                    objectName: "run-meter"
                     Layout.fillWidth: true
-                    implicitHeight: 5
-                    color: "#343e4d"
-                    radius: 3
-                    Rectangle {
-                        height: parent.height
-                        width: parent.width * Math.min(1, live.position / Math.max(1, live.goal))
-                        radius: 3
-                        color: Theme.mint
-                        Behavior on width { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
-                    }
+                    position: live.position
+                    goal: live.goal
+                    daily: live.daily
                 }
                 Loader {
                     Layout.fillWidth: true
@@ -103,7 +117,7 @@ ColumnLayout {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 9
-                Glyph { name: "log"; color: Theme.mint; size: 18 }
+                Relic { name: "daily"; size: 23 }
                 LabelText {
                     Layout.fillWidth: true
                     font.weight: Font.DemiBold; color: Theme.strong; font.pixelSize: 15
@@ -115,7 +129,7 @@ ColumnLayout {
                     onClicked: live.shell.showLog(live.run)
                 }
             }
-            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.subtle }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.subtle }
             Column {
                 id: lines
                 Layout.fillHeight: true
@@ -136,7 +150,7 @@ ColumnLayout {
                         OverflowText {
                             Layout.fillWidth: true
                             font.pixelSize: 13
-                            color: Theme.text
+                            color: parent.index === Math.min(lines.count, live.app.recent.length) - 1 ? Theme.cream : Theme.text
                             text: parent.modelData.slice(10)
                         }
                     }
@@ -152,27 +166,32 @@ ColumnLayout {
                 RowLayout {
                     required property int index
                     required property var modelData
-                    readonly property bool done: index < live.run.results.length
-                    readonly property bool active: !done && modelData.id === live.run.current
-                    height: Math.min(41, parent.height / Math.max(live.queue.length, 1))
+                    readonly property var result: live.run.results[index]
+                    readonly property bool active: !result && modelData.id === live.run.current
+                    height: Math.min(43, parent.height / Math.max(live.queue.length, 1))
                     width: parent.width
-                    spacing: 8
-                    Glyph {
-                        name: parent.done ? "check" : parent.active ? "play" : "minus"
-                        solid: parent.active; size: 15
-                        color: parent.done || parent.active ? Theme.mint : Theme.dim
+                    spacing: 9
+                    Relic {
+                        name: parent.modelData.id
+                        size: live.compact ? 19 : 23
+                        opacity: parent.active || parent.result ? 1 : 0.55
                     }
                     LabelText {
                         Layout.fillWidth: true
                         text: parent.modelData.name
-                        color: parent.active ? Theme.strong : parent.done ? Theme.text : Theme.muted
+                        color: parent.active ? Theme.gold : parent.result ? Theme.text : Theme.muted
                         font.weight: parent.active ? Font.DemiBold : Font.Normal
                         font.pixelSize: 13
                     }
+                    Glyph {
+                        visible: parent.active
+                        name: "play"; color: Theme.gold; solid: true; size: 13
+                    }
                     LabelText {
-                        text: parent.active ? "执行中" : parent.done ? "已完成" : "等待"
+                        text: parent.active ? (live.run.stopping ? "停止中" : "执行中")
+                            : parent.result ? Theme.statusText(parent.result.status) : "等待"
                         font.pixelSize: 12
-                        color: parent.active ? Theme.mint : Theme.muted
+                        color: parent.active ? Theme.gold : parent.result ? Theme.statusColor(parent.result.status) : Theme.muted
                     }
                 }
             }
@@ -189,26 +208,42 @@ ColumnLayout {
                 spacing: 5
                 Repeater {
                     model: [
-                        {name: "深渊币", value: live.stats.coins}, {name: "侵蚀", value: live.stats.erosion},
-                        {name: "钥匙", value: live.stats.keys}, {name: "倒下", value: live.stats.fallen},
-                        {name: "持码", value: live.known ? live.stats.slots + "/" + live.stats.cap : null}
+                        {name: "深渊币", value: live.stats.coins, icon: "coin", tint: Theme.gold},
+                        {name: "侵蚀", value: live.stats.erosion, icon: "erosion", tint: Theme.lilac},
+                        {name: "钥匙", value: live.stats.keys, icon: "key", tint: Theme.amber},
+                        {name: "倒下", value: live.stats.fallen, icon: "fallen", tint: Theme.red},
+                        {name: "持码", value: live.known ? live.stats.slots + "/" + live.stats.cap : null,
+                         icon: "slots", tint: Theme.blue}
                     ]
                     ColumnLayout {
                         required property var modelData
-                        visible: modelData.name !== "倒下" || !live.old
+                        visible: modelData.icon !== "fallen" || !live.old
                         Layout.fillWidth: true
                         Layout.preferredWidth: 44
-                        spacing: 4
-                        LabelText { text: parent.modelData.name; color: Theme.muted; font.pixelSize: 12 }
+                        spacing: 3
+                        Glyph {
+                            Layout.alignment: Qt.AlignHCenter
+                            name: parent.modelData.icon
+                            size: live.compact ? 16 : 19
+                            color: parent.modelData.tint
+                        }
                         LabelText {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: parent.modelData.name
+                            color: Theme.muted
+                            font.pixelSize: 12
+                        }
+                        LabelText {
+                            Layout.alignment: Qt.AlignHCenter
                             text: parent.modelData.value ?? "—"
-                            color: parent.modelData.name === "倒下" && parent.modelData.value > 0 ? Theme.red : Theme.strong
-                            font.pixelSize: 15; font.weight: Font.DemiBold
+                            color: parent.modelData.icon === "fallen" && parent.modelData.value > 0 ? Theme.red : Theme.strong
+                            font.pixelSize: live.compact ? 14 : 15
+                            font.weight: Font.DemiBold
                         }
                     }
                 }
             }
-            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.subtle }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.subtle }
             RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -226,11 +261,13 @@ ColumnLayout {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 44
                         spacing: 4
-                        LabelText {
-                            text: parent.modelData.name
-                            color: parent.modelData.tint
-                            font.pixelSize: 12
+                        RowLayout {
+                            id: colorLabel
                             Layout.alignment: Qt.AlignHCenter
+                            property var code: parent.modelData
+                            spacing: 6
+                            CodeGem { tint: colorLabel.code.tint; size: 8 }
+                            LabelText { text: colorLabel.code.name; color: colorLabel.code.tint; font.pixelSize: 12 }
                         }
                         LabelText {
                             text: live.stats.colors?.[parent.modelData.id] ?? "—"
@@ -246,10 +283,11 @@ ColumnLayout {
                     }
                 }
             }
-            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.subtle }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.subtle }
             RowLayout {
                 Layout.fillWidth: true
                 Layout.topMargin: 5
+                Relic { name: live.run.strategy === "collapse" ? "collapse" : "adventure_intercept"; size: 23 }
                 LabelText { text: "战斗策略"; Layout.fillWidth: true; font.pixelSize: 13 }
                 Picker {
                     objectName: "live-strategy"

@@ -28,13 +28,13 @@ Row {
             contentItem: LabelText {
                 text: option.text
                 horizontalAlignment: Text.AlignHCenter
-                color: option.current ? Theme.mint : Theme.text
+                color: option.current ? Theme.gold : Theme.text
                 font.weight: option.current ? Font.DemiBold : Font.Normal
             }
             background: Rectangle {
-                radius: 7
-                border.color: option.visualFocus ? Theme.strong : option.current ? "#54caba" : "#394350"
-                color: option.current ? Theme.selected : option.hovered ? "#303945" : "#242b34"
+                radius: 5
+                border.color: option.visualFocus ? Theme.strong : option.current ? "#ddaf67" : Theme.outline
+                color: option.current ? Theme.selected : option.hovered ? Theme.border : Theme.raised
                 Behavior on color { ColorAnimation { duration: 120 } }
             }
         }

@@ -6,92 +6,120 @@ import QtQuick.Layouts
 Rectangle {
     id: rail
     required property var shell
-    readonly property int port: shell.app.bridgePort
+    readonly property bool ready: camp.ready && daily.iconReady
     color: Theme.rail
-    implicitWidth: shell.narrow ? 176 : 198
+    implicitWidth: shell.narrow ? 174 : 200
+
+    component Section: RowLayout {
+        property alias text: label.text
+        Layout.fillWidth: true
+        Layout.leftMargin: 12
+        Layout.rightMargin: 12
+        Layout.bottomMargin: 4
+        spacing: 10
+        LabelText {
+            id: label
+            font.pixelSize: 12
+            font.letterSpacing: 2
+            color: Theme.muted
+        }
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.subtle }
+        Diamond { size: 4; color: Theme.outline }
+    }
 
     component NavItem: AbstractButton {
         id: tab
         required property string key
-        required property string glyph
+        readonly property bool iconReady: tabArt.ready
         readonly property bool current: rail.shell.pageKey === key
         readonly property bool running: rail.shell.busy && rail.shell.run.owner === key
         objectName: "nav-" + key
         focusPolicy: Qt.StrongFocus
         Layout.fillWidth: true
-        implicitHeight: 43
-        leftPadding: 14
-        rightPadding: 16
+        implicitHeight: rail.shell.compact ? 44 : 49
+        horizontalPadding: rail.shell.narrow ? 9 : 12
         hoverEnabled: true
         Accessible.role: Accessible.PageTab
         Accessible.selected: current
         HoverHandler { cursorShape: Qt.PointingHandCursor }
         onClicked: rail.shell.pageKey = key
         background: Rectangle {
-            radius: 9
-            border.color: tab.visualFocus ? Theme.mint : "transparent"
+            radius: 6
+            border.color: tab.visualFocus ? Theme.gold : tab.current ? "#64513d" : "transparent"
             color: tab.current ? Theme.selected : tab.hovered ? Theme.panel : "transparent"
-            Behavior on color { ColorAnimation { duration: 125 } }
+            Behavior on color { ColorAnimation { duration: 140 } }
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: 1
+                radius: 5
+                gradient: Gradient {
+                    orientation: Gradient.Horizontal
+                    GradientStop { position: 0; color: "#32ffc15d" }
+                    GradientStop { position: 1; color: "#101525" }
+                }
+                opacity: tab.current ? 0.66 : 0
+                Behavior on opacity { NumberAnimation { duration: 135 } }
+            }
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                x: 0
+                height: tab.current ? 23 : 0
+                width: 3
+                radius: 1
+                color: Theme.gold
+                Behavior on height { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+            }
         }
         contentItem: RowLayout {
-            spacing: 12
-            Glyph {
-                name: tab.glyph
-                size: 19
-                color: tab.current ? Theme.mint : Theme.text
+            spacing: rail.shell.narrow ? 8 : 11
+            Relic {
+                id: tabArt
+                name: tab.key === "history" ? "claim_missions" : tab.key
+                size: 27
+                opacity: tab.current || tab.hovered ? 1 : 0.8
+                scale: tab.hovered && !tab.down ? 1.1 : 1
+                Behavior on scale { NumberAnimation { duration: 125 } }
             }
             LabelText {
+                objectName: "label-" + tab.key
                 Layout.fillWidth: true
                 text: tab.text
                 font.pixelSize: 14
-                font.weight: tab.current ? Font.DemiBold : Font.Normal
-                color: tab.current ? Theme.mint : Theme.text
+                font.weight: tab.current ? Font.Bold : Font.Medium
+                color: tab.current ? Theme.gold : tab.hovered ? Theme.strong : Theme.text
             }
-            Rectangle {
-                visible: tab.running
-                implicitHeight: 7
-                implicitWidth: 7
-                radius: 4
-                color: Theme.mint
-            }
+            Diamond { visible: tab.current && !tab.running; size: 5; Layout.rightMargin: 2 }
+            Glyph { name: "play"; visible: tab.running; size: 12; color: Theme.mint; solid: true }
         }
     }
 
     ColumnLayout {
-        anchors.fill: parent
-        anchors.leftMargin: 13
-        anchors.rightMargin: 13
+        id: menu
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.margins: 12
         spacing: 4
-        Brand { Layout.topMargin: 26; Layout.leftMargin: 10; Layout.bottomMargin: 28 }
-        LabelText { text: "任务"; font.pixelSize: 12; color: Theme.muted; Layout.leftMargin: 14; Layout.bottomMargin: 5 }
-        NavItem { key: "daily"; text: "清日常"; glyph: "tasks" }
-        NavItem { key: "refresh"; text: "刷新版深渊"; glyph: "abyss" }
-        NavItem { key: "classic"; text: "旧版深渊"; glyph: "flag" }
-        LabelText { text: "工具"; font.pixelSize: 12; color: Theme.muted; Layout.leftMargin: 14; Layout.topMargin: 25; Layout.bottomMargin: 5 }
-        NavItem { key: "history"; text: "运行记录"; glyph: "history" }
-        Item { Layout.fillHeight: true }
-        NavItem { key: "settings"; text: "设置"; glyph: "settings"; Layout.bottomMargin: 6 }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.subtle }
-        RowLayout {
-            Layout.preferredHeight: 51
-            Layout.leftMargin: 15
-            spacing: 9
-            Rectangle {
-                implicitWidth: 7
-                implicitHeight: 7
-                radius: 4
-                color: rail.port > 0 ? Theme.mint : rail.port === 0 ? Theme.amber : Theme.dim
-            }
-            LabelText {
-                text: rail.port > 0 ? "Bridge 已连接" : rail.port === 0 ? "Bridge 未连接" : "检测连接中…"
-                font.pixelSize: 13
-            }
-            HoverHandler { id: infoHover }
-            Tip {
-                visible: infoHover.hovered
-                text: rail.port > 0 ? "本机游戏桥端口 " + rail.port
-                        : "请启动已安装 DotAbyssBridge 的游戏。每 5 秒自动检查一次。"
-            }
+        Brand {
+            compact: rail.shell.narrow
+            Layout.alignment: Qt.AlignHCenter
+            Layout.topMargin: rail.shell.compact ? 16 : 23
+            Layout.bottomMargin: rail.shell.compact ? 14 : 24
         }
+        Section { text: "任务" }
+        NavItem { id: daily; key: "daily"; text: "清日常" }
+        NavItem { key: "refresh"; text: "刷新版深渊" }
+        NavItem { key: "classic"; text: "旧版深渊" }
+        Section { text: "工具"; Layout.topMargin: rail.shell.compact ? 13 : 22 }
+        NavItem { key: "history"; text: "运行记录" }
+        NavItem { key: "settings"; text: "设置" }
     }
+
+    Camp {
+        id: camp
+        shell: rail.shell
+        width: parent.width - 1
+        height: Math.min(implicitHeight, rail.height - menu.height)
+        anchors.bottom: parent.bottom
+    }
+    Rectangle { width: 1; height: parent.height; anchors.right: parent.right; color: Theme.subtle }
 }

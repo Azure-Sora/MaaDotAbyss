@@ -19,11 +19,13 @@ Popup {
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     Overlay.modal: Rectangle { color: "#a0080c11" }
-    background: Panel { border.color: "#3b4551"; radius: 15 }
+    background: Panel { border.color: Theme.outline }
     contentItem: ColumnLayout {
         spacing: 18
         RowLayout {
             Layout.fillWidth: true
+            spacing: 11
+            Diamond { size: 7; color: popup.danger ? Theme.red : Theme.gold; Layout.leftMargin: 1 }
             LabelText {
                 Layout.fillWidth: true
                 text: popup.title

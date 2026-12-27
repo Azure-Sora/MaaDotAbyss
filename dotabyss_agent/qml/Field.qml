@@ -7,14 +7,14 @@ TextField {
     font.pixelSize: 14
     color: Theme.strong
     placeholderTextColor: Theme.muted
-    selectionColor: Theme.mint
-    selectedTextColor: Theme.ink
+    selectionColor: Theme.gold
+    selectedTextColor: Theme.goldInk
     leftPadding: 12
     rightPadding: 12
     selectByMouse: true
     background: Rectangle {
-        radius: 7
+        radius: 5
         color: control.readOnly ? Theme.panel : Theme.base
-        border.color: control.activeFocus ? Theme.mint : "#414c5c"
+        border.color: control.activeFocus ? Theme.gold : Theme.outline
     }
 }

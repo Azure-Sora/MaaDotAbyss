@@ -8,8 +8,8 @@ AbstractButton {
     property string kind: "normal"  // primary / danger / quiet / link
     property bool small: false
     property bool trailing: false
-    property color tint: kind === "primary" ? Theme.ink : kind === "danger" ? Theme.red
-                         : kind === "link" ? Theme.mint : kind === "quiet" ? Theme.text : Theme.strong
+    property color tint: kind === "primary" ? Theme.goldInk : kind === "danger" ? Theme.red
+                         : kind === "link" ? Theme.gold : kind === "quiet" ? Theme.text : Theme.strong
     property string hint: ""
     readonly property bool flat: kind === "link" || kind === "quiet"
     implicitHeight: small ? 32 : 40
@@ -21,14 +21,14 @@ AbstractButton {
     Tip { text: control.hint; visible: control.hovered && text !== "" }
     HoverHandler { cursorShape: Qt.PointingHandCursor }
     background: Rectangle {
-        radius: 8
+        radius: 6
         border.color: control.visualFocus ? Theme.strong : control.kind === "danger" ? "#88464c"
-                      : control.flat || control.kind === "primary" ? "transparent" : "#3a4451"
+                      : control.flat || control.kind === "primary" ? "transparent" : Theme.outline
         color: {
-            if (control.kind === "primary") return control.down ? "#55cdbb" : control.hovered ? "#90f6e6" : Theme.mint
+            if (control.kind === "primary") return control.down ? "#e9b467" : control.hovered ? "#ffe6b0" : Theme.gold
             if (control.kind === "danger") return Theme.wash(Theme.red, control.hovered ? 0.2 : 0.11)
             if (control.flat) return control.down ? Theme.subtle : control.hovered ? Theme.hover : "transparent"
-            return control.down ? Theme.subtle : control.hovered ? "#323b47" : Theme.raised
+            return control.down ? Theme.subtle : control.hovered ? Theme.border : Theme.raised
         }
         Behavior on color { ColorAnimation { duration: 100 } }
     }

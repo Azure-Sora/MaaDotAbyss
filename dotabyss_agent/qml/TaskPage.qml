@@ -19,18 +19,32 @@ ColumnLayout {
     objectName: key
     spacing: 0
 
+    Timer {
+        id: clock
+        interval: 1000
+        running: page.live && page.shell.watching
+        triggeredOnStart: true
+        repeat: true
+        property string elapsed: "00:00"
+        readonly property string started: page.live ? page.run.started : ""
+        readonly property double startMs: started ? Date.parse(started.replace(" ", "T")) : 0
+        onTriggered: {
+            const seconds = Math.max(0, Math.floor((Date.now() - startMs) / 1000))
+            elapsed = Theme.elapsed(seconds)
+        }
+    }
+
     PageHeading {
+        shell: page.shell
         title: page.title
-        subtitle: page.live ? (page.run.stopping ? "正在停止，等待当前操作返回" : "运行中  ·  " + page.run.started + " 开始")
-                            : page.summary
-        AppButton {
+        subtitle: !page.live ? page.summary : page.run.stopping ? "正在停止，等待当前操作返回"
+            : "已运行 " + clock.elapsed + "  ·  " + clock.started.slice(-8) + " 开始"
+        RunButton {
             objectName: "run-button"
-            kind: page.live ? "danger" : page.elsewhere ? "normal" : "primary"
+            live: page.live
+            elsewhere: page.elsewhere
             text: page.live ? (page.run.stopping ? "正在停止" : "停止运行")
                   : page.elsewhere ? "查看" + page.run.title + "进度" : page.startText
-            glyph: page.live ? "stop" : page.elsewhere ? "right" : "play"
-            trailing: page.elsewhere
-            Layout.minimumWidth: 134
             enabled: page.live ? !page.run.stopping : page.elsewhere || page.ready
             onClicked: {
                 if (page.live) page.app.stop(page.key)
@@ -42,8 +56,8 @@ ColumnLayout {
     Rectangle {
         id: noticeBar
         Layout.fillWidth: true
-        Layout.preferredHeight: 43
-        Layout.bottomMargin: 12
+        Layout.preferredHeight: page.shell.compact ? 36 : 43
+        Layout.bottomMargin: page.shell.compact ? 7 : 12
         visible: page.own && !page.live
         readonly property color tint: Theme.statusColor(page.run.status)
         radius: 8

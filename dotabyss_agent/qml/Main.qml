@@ -11,8 +11,9 @@ ApplicationWindow {
     readonly property bool watching: visible && visibility !== Window.Minimized && busy && run.owner === pageKey
     onWatchingChanged: app.watchPreview(watching)
     readonly property bool narrow: width < 1040
-    readonly property int inset: narrow ? 24 : Math.min(48, Math.round(width * 0.03))
-    readonly property int topInset: height < 660 ? 18 : 30
+    readonly property int inset: narrow ? 18 : Math.min(40, Math.round(width * 0.024))
+    readonly property bool compact: height < 660
+    readonly property alias banner: panorama
     property string pageKey: "daily"
     property bool quitAfterStop: false
     title: "DotAbyss"
@@ -21,7 +22,7 @@ ApplicationWindow {
     minimumHeight: 600
     width: Math.max(minimumWidth, Math.min(1120, Screen.desktopAvailableWidth - 48))
     height: Math.max(minimumHeight, Math.min(730, Screen.desktopAvailableHeight - 68))
-    palette.highlight: Theme.mint
+    palette.highlight: Theme.gold
     palette.highlightedText: Theme.ink
     palette.windowText: Theme.strong
     palette.text: Theme.text
@@ -30,6 +31,7 @@ ApplicationWindow {
     palette.base: Theme.base
     palette.window: Theme.panel
     palette.mid: Theme.border
+    signal showConnection()
     function showLog(record) { logs.show(record) }
     function message(value) {
         toastText.text = value
@@ -54,6 +56,15 @@ ApplicationWindow {
         }
     }
 
+    // 篝火与场景共用低频时钟。窗口失焦、最小化时不更新装饰动画。
+    property int sceneTick: 0
+    Timer {
+        running: rootWindow.active && rootWindow.visible && rootWindow.visibility !== Window.Minimized
+        interval: 160
+        repeat: true
+        onTriggered: rootWindow.sceneTick = (rootWindow.sceneTick + 1) % 192
+    }
+
     NavRail { id: nav; shell: rootWindow; anchors.left: parent.left; height: parent.height }
     Item {
         id: area
@@ -63,9 +74,14 @@ ApplicationWindow {
         anchors.bottom: parent.bottom
         anchors.leftMargin: rootWindow.inset
         anchors.rightMargin: rootWindow.inset
-        anchors.topMargin: rootWindow.topInset
-        anchors.bottomMargin: rootWindow.height < 660 ? 14 : 21
+        anchors.bottomMargin: rootWindow.compact ? 10 : 15
 
+        Panorama {
+            id: panorama
+            shell: rootWindow
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: page.width + rootWindow.inset * 2
+        }
         Loader {
             id: page
             objectName: "page"
@@ -119,7 +135,7 @@ ApplicationWindow {
         padding: 14
         width: Math.min(implicitWidth, rootWindow.width - 90)
         closePolicy: Popup.CloseOnPressOutside | Popup.CloseOnEscape
-        background: Rectangle { radius: 9; color: "#34424f"; border.color: "#536174" }
+        background: Rectangle { radius: 6; color: Theme.raised; border.color: Theme.outline }
         contentItem: LabelText { id: toastText; color: Theme.strong; wrapMode: Text.Wrap }
         Timer { id: dismiss; interval: 3800; onTriggered: toast.close() }
     }
@@ -130,6 +146,7 @@ ApplicationWindow {
         id: validate
         property var pages: ["daily", "refresh", "classic", "history", "settings"]
         property int step: 0
+        property int retries: 40
         repeat: true
         interval: 80
         onTriggered: {
@@ -137,8 +154,13 @@ ApplicationWindow {
                 Qt.exit(3)
                 return
             }
-            if (++step === pages.length) Qt.exit(0)
-            else rootWindow.pageKey = pages[step]
+            if (step + 1 < pages.length) {
+                rootWindow.pageKey = pages[++step]
+            } else if (panorama.ready && nav.ready) {
+                Qt.exit(0)
+            } else if (--retries === 0) {
+                Qt.exit(5)
+            }
         }
     }
 }
