@@ -20,9 +20,8 @@ Loader {
         required property string name
         required property string glyph
         required property string amount
-        required property color tint
         spacing: board.small ? 7 : 10
-        Glyph { name: metric.glyph; color: metric.tint; solid: metric.glyph === "bolt"; size: board.small ? 20 : 24 }
+        Relic { name: metric.glyph; size: board.small ? 25 : 30 }
         ColumnLayout {
             spacing: 2
             LabelText { text: metric.name; font.pixelSize: 12; color: Theme.muted }
@@ -78,17 +77,17 @@ Loader {
                         spacing: 4
                         Value {
                             objectName: "home-stamina"
-                            name: "体力"; glyph: "bolt"; tint: Theme.mint
+                            name: "体力"; glyph: "stamina"
                             amount: board.info.stamina == null ? "—" : board.info.stamina + " / " + board.info.maxStamina
                         }
                         Item { Layout.fillWidth: true }
                         Rectangle { implicitWidth: 1; implicitHeight: 29; color: Theme.border }
                         Item { Layout.fillWidth: true }
-                        Value { name: "宝石"; glyph: "gem"; tint: Theme.lilac; amount: Theme.number(board.info.gems) }
+                        Value { name: "宝石"; glyph: "gem"; amount: Theme.number(board.info.gems) }
                         Item { Layout.fillWidth: true }
                         Rectangle { implicitWidth: 1; implicitHeight: 29; color: Theme.border }
                         Item { Layout.fillWidth: true }
-                        Value { name: "金币"; glyph: "coin"; tint: Theme.gold; amount: Theme.number(board.info.gold) }
+                        Value { name: "金币"; glyph: "coin"; amount: Theme.number(board.info.gold) }
                     }
                 }
             }
@@ -98,24 +97,12 @@ Loader {
                 Layout.preferredHeight: 206
                 Layout.minimumHeight: 135
                 Layout.maximumHeight: Math.round(board.width * 0.49)
-                color: Theme.rail
-                BoardArt { anchors.fill: parent; anchors.margins: 2; band: 0 }
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.margins: 1
-                    radius: Theme.radius - 1
-                    gradient: Gradient {
-                        orientation: Gradient.Horizontal
-                        GradientStop { position: 0; color: "#e90f1529" }
-                        GradientStop { position: 0.38; color: "#b4101529" }
-                        GradientStop { position: 0.72; color: "transparent" }
-                    }
-                }
+                color: "#192238"
                 ColumnLayout {
                     anchors.left: parent.left
-                    anchors.leftMargin: board.pad + 5
+                    anchors.right: parent.right
+                    anchors.margins: board.pad + 5
                     anchors.verticalCenter: parent.verticalCenter
-                    width: parent.width * 0.42
                     spacing: board.small ? 4 : 8
                     LabelText {
                         text: board.today.month + " 月 " + board.today.day + " 日    星期" + board.today.weekday

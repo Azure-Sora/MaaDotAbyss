@@ -178,7 +178,7 @@ class WindowTest(unittest.TestCase):
 
     def test_art_and_compact_layout(self):
         # 图片来自本地，所有勾选行和策略在最小窗口都无需滚动。
-        atlas = self.item("journeys")
+        atlas = self.item("alicia-scenes")
         self.assertGreater(atlas.property("sourceSize").width(), 0)
         self.assertEqual(atlas.property("band"), 0)
         for width, height in ((930, 600), (1120, 730), (1460, 900)):
@@ -195,19 +195,58 @@ class WindowTest(unittest.TestCase):
                 bottom = rect.bottom()
             for key in ("daily", "abyss", "history", "settings"):
                 self.assertFalse(self.item("label-" + key).property("truncated"), key)
-        for key, band in (("refresh", 1), ("classic", 2), ("daily", 0)):
-            self.click("nav-abyss" if key == "refresh" else "version-classic" if key == "classic" else "nav-daily")
-            self.assertIs(self.item("journeys"), atlas)
+        for control, band in (("nav-abyss", 1), ("version-classic", 1), ("nav-daily", 0),
+                              ("nav-history", 2), ("connection", 3)):
+            self.click(control)
+            self.assertIs(self.item("alicia-scenes"), atlas)
             self.assertEqual(atlas.property("band"), band)
-        self.click("nav-history")
-        workshop = self.item("workshop")
-        self.until(lambda: workshop.property("sourceSize").width() > 0)
-        self.click("connection")
         self.assertEqual(self.window.property("pageKey"), "settings")
-        self.assertIs(self.item("workshop"), workshop)
         self.click("settings-tab-1")
         self.click("connection")
         self.item("add-service")
+        self.factory.assert_not_called()
+
+    def test_color_icons(self):
+        names = IDS + [
+            "peak", "collapse", "portal", "codes", "settings", "daily", "refresh", "classic",
+            "stamina", "gem", "coin", "ticket", "key", "erosion", "fallen", "heal",
+            "map", "elite", "event", "shop", "history", "resume", "screen", "server",
+        ]
+        icon = self.item("task-icon-" + IDS[0])
+        for cell, name in enumerate(names):
+            icon.setProperty("name", name)
+            self.assertTrue(icon.property("ready"), name)
+            self.assertEqual(icon.property("cell"), cell, name)
+
+    def check_motions(self, working):
+        mascot = self.item("mascot")
+        self.until(lambda: mascot.property("animating"))
+        self.assertEqual(mascot.property("working"), working)
+        sheets = [mascot.property("sheet")]
+        for _ in range(7):
+            self.click("mascot")
+            sheets.append(mascot.property("sheet"))
+        self.assertEqual(set(sheets[:4]), set(range(4)))
+        self.assertEqual(set(sheets[4:]), set(range(4)))
+        self.assertNotEqual(sheets[3], sheets[4])
+
+    def test_mascot(self):
+        self.check_motions(False)
+        mascot = self.item("mascot")
+        sheet = mascot.property("sheet")
+        self.click("nav-history")
+        self.assertIs(self.item("mascot"), mascot)
+        self.assertEqual(mascot.property("sheet"), sheet)
+        # 用真实帧表推进至下一套，避免测试等待整轮动画。
+        for _ in range(100):
+            mascot.advance()
+            if mascot.property("sheet") != sheet:
+                break
+        self.assertNotEqual(mascot.property("sheet"), sheet)
+        self.window.hide()
+        self.assertFalse(mascot.property("animating"))
+        self.window.show()
+        self.until(lambda: mascot.property("animating"))
         self.factory.assert_not_called()
 
     def test_boss_floor_route(self):
@@ -320,6 +359,7 @@ class WindowTest(unittest.TestCase):
                 self.click("run-button")
                 self.until(entered.is_set)
                 self.until(lambda: self.desk.run["view"].get("battle", {}).get("active"))
+                self.assertTrue(self.item("mascot").property("working"))
                 self.assertEqual(self.item("battle-status").property("text"), "紫盾中")
                 self.assertEqual(self.item("mana-value").property("text"), "能量  7 / 10")
                 self.item("room-112")
@@ -354,6 +394,7 @@ class WindowTest(unittest.TestCase):
                 self.assertIn("等待紫盾", self.desk.logs(old_id))
                 self.key(Qt.Key_Escape)
                 self.click("nav-daily")
+                self.assertTrue(self.item("mascot").property("working"))
                 previous = self.factory.return_value.screenshot.call_count
                 self.desk.capture()
                 self.settle()
@@ -362,6 +403,7 @@ class WindowTest(unittest.TestCase):
                 self.assertEqual(self.window.property("pageKey"), key)
                 self.click("run-button")
                 self.until(lambda: not self.desk.run["running"])
+                self.assertFalse(self.item("mascot").property("working"))
                 self.assertEqual(self.desk.records[0]["status"], "stopped")
                 self.assertFalse(self.desk.records[0]["view"]["battle"]["active"])
                 self.item("room-112")
@@ -387,6 +429,7 @@ class WindowTest(unittest.TestCase):
             EngineCommands(self.engine, self.desk.requestQuit.emit).run({"all": True})
             self.settle()
             self.item("live")
+            self.check_motions(True)
             self.assertEqual(self.item("run-meter").property("step"), 1)
             self.assertEqual(self.item("run-meter").property("goal"), len(IDS))
             self.window.close()

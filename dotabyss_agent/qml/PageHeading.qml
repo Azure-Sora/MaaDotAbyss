@@ -10,9 +10,10 @@ Item {
     default property alias actions: actions.data
     readonly property bool compact: shell.compact || shell.banner.slim
     readonly property color accent: shell.banner.accent
+    readonly property bool light: shell.banner.light
     readonly property string chapter: ({
         daily: "DAILY QUESTS", refresh: "ABYSS", classic: "LEGACY ABYSS",
-        history: "JOURNAL", settings: "SETTINGS"
+        history: "ACTIVITY LOG", settings: "SETTINGS"
     })[shell.pageKey]
     Layout.fillWidth: true
     Layout.preferredHeight: shell.banner.height
@@ -52,8 +53,8 @@ Item {
                 font.pixelSize: heading.compact ? 26 : 31
                 font.letterSpacing: 1
                 font.weight: Font.Bold
-                color: "#fff9eb"
-                style: Text.Raised
+                color: heading.light ? "#1c2d49" : "#fff9eb"
+                style: heading.light ? Text.Normal : Text.Raised
                 styleColor: "#0b1020"
             }
             LabelText {
@@ -61,8 +62,8 @@ Item {
                 objectName: "heading-subtitle"
                 text: heading.subtitle
                 font.pixelSize: 13
-                color: "#e2e8f9"
-                style: Text.Raised
+                color: heading.light ? "#344966" : "#e2e8f9"
+                style: heading.light ? Text.Normal : Text.Raised
                 styleColor: "#0b1020"
             }
         }

@@ -6,12 +6,14 @@ import QtQuick.Shapes
 
 AbstractButton {
     id: control
+    required property bool light
+    required property bool narrow
     required property bool live
     required property bool elsewhere
     readonly property bool ready: !live && !elsewhere && enabled
     readonly property color ink: ready ? Theme.goldInk : live ? "#ffcbca" : Theme.strong
-    implicitHeight: 48
-    implicitWidth: Math.max(156, body.implicitWidth + 50)
+    implicitHeight: narrow ? 42 : 46
+    implicitWidth: Math.max(narrow ? 146 : 156, body.implicitWidth + (narrow ? 32 : 46))
     focusPolicy: Qt.StrongFocus
     hoverEnabled: true
     HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -46,13 +48,14 @@ AbstractButton {
     background: Item {
         Cut {
             anchors.margins: -2
+            visible: !control.light || !control.ready || control.visualFocus
             edge: control.visualFocus ? "white" : control.ready ? "#e6b867" : control.live ? "#e47a74" : Theme.outline
             startColor: "#251e24"
             endColor: "#15182a"
         }
         Cut {
             anchors.margins: 1
-            edge: control.ready ? "#fff3bf" : control.live ? "#b46165" : Theme.outline
+            edge: control.ready ? (control.light ? "#d29746" : "#fff3bf") : control.live ? "#b46165" : Theme.outline
             startColor: control.ready ? (control.hovered ? "#fff4c1" : "#ffe6a9") : control.live ? "#65333e" : Theme.raised
             endColor: control.ready ? (control.down ? "#e19935" : control.hovered ? "#ffcb6c" : "#f1ae50")
                     : control.live ? (control.hovered ? "#8b3940" : "#3f202c") : control.hovered ? Theme.border : Theme.base
@@ -64,7 +67,7 @@ AbstractButton {
         RowLayout {
             id: body
             anchors.centerIn: parent
-            spacing: 9
+            spacing: control.narrow ? 7 : 9
             layoutDirection: control.elsewhere ? Qt.RightToLeft : Qt.LeftToRight
             Glyph {
                 visible: control.enabled || control.live
@@ -75,7 +78,7 @@ AbstractButton {
             }
             LabelText {
                 text: control.text
-                font.pixelSize: 15
+                font.pixelSize: control.narrow ? 14 : 15
                 color: control.ink
                 font.weight: Font.Bold
             }

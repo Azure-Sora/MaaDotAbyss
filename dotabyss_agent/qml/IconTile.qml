@@ -2,10 +2,10 @@ import QtQuick
 
 Rectangle {
     property alias glyph: icon.name
-    property alias tint: icon.color
+    property color tint: Theme.mint
     implicitHeight: 34
     implicitWidth: implicitHeight
     radius: 9
     color: Theme.wash(tint, 0.115)
-    Glyph { id: icon; anchors.centerIn: parent; size: 19; color: Theme.mint }
+    Relic { id: icon; anchors.centerIn: parent; size: Math.round(parent.width * 0.75) }
 }

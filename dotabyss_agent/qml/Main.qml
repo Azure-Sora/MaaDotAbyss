@@ -62,15 +62,6 @@ ApplicationWindow {
         }
     }
 
-    // 篝火与场景共用低频时钟。窗口失焦、最小化时不更新装饰动画。
-    property int sceneTick: 0
-    Timer {
-        running: rootWindow.active && rootWindow.visible && rootWindow.visibility !== Window.Minimized
-        interval: 160
-        repeat: true
-        onTriggered: rootWindow.sceneTick = (rootWindow.sceneTick + 1) % 192
-    }
-
     NavRail { id: nav; shell: rootWindow; anchors.left: parent.left; height: parent.height }
     Item {
         id: area
@@ -86,7 +77,7 @@ ApplicationWindow {
             id: panorama
             shell: rootWindow
             anchors.horizontalCenter: parent.horizontalCenter
-            width: page.width + rootWindow.inset * 2
+            width: parent.width + rootWindow.inset * 2
         }
         Loader {
             id: page

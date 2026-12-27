@@ -50,6 +50,8 @@ ColumnLayout {
         RunButton {
             objectName: "run-button"
             live: page.live
+            light: page.shell.banner.light
+            narrow: page.shell.narrow
             elsewhere: page.elsewhere
             text: page.live ? (page.run.stopping ? "正在停止" : "停止运行")
                   : page.elsewhere ? "查看" + page.run.title + "进度" : page.startText

@@ -42,10 +42,9 @@ ColumnLayout {
         id: metric
         required property string label
         required property string symbol
-        required property color tone
         required property string value
         spacing: abyssBoard.small ? 4 : 6
-        Glyph { name: metric.symbol; color: metric.tone; size: abyssBoard.small ? 16 : 18 }
+        Relic { name: metric.symbol; size: abyssBoard.small ? 18 : 22 }
         LabelText { text: metric.label; font.pixelSize: abyssBoard.small ? 12 : 13; color: Theme.muted }
         LabelText { text: metric.value; font.pixelSize: 14; color: Theme.strong; font.weight: Font.DemiBold }
     }
@@ -106,15 +105,15 @@ ColumnLayout {
                 visible: !abyssBoard.planning
                 Layout.fillWidth: true
                 spacing: 2
-                Metric { label: "深渊币"; symbol: "coin"; tone: Theme.gold; value: Theme.number(abyssBoard.stats.coins) }
+                Metric { label: "深渊币"; symbol: "coin"; value: Theme.number(abyssBoard.stats.coins) }
                 Item { Layout.fillWidth: true }
-                Metric { label: "钥匙"; symbol: "key"; tone: Theme.blue; value: Theme.number(abyssBoard.stats.keys) }
+                Metric { label: "钥匙"; symbol: "key"; value: Theme.number(abyssBoard.stats.keys) }
                 Item { Layout.fillWidth: true }
-                Metric { label: "侵蚀"; symbol: "erosion"; tone: Theme.lilac; value: Theme.number(abyssBoard.stats.erosion) }
+                Metric { label: "侵蚀"; symbol: "erosion"; value: Theme.number(abyssBoard.stats.erosion) }
                 Item { Layout.fillWidth: true; visible: !abyssBoard.page.old }
                 Metric {
                     visible: !abyssBoard.page.old
-                    label: "倒下"; symbol: "fallen"; tone: Theme.red
+                    label: "倒下"; symbol: "fallen"
                     value: Theme.number(abyssBoard.report.battle?.active ? abyssBoard.report.battle.fallen : abyssBoard.stats.fallen)
                 }
             }
@@ -124,18 +123,18 @@ ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 3
                 Metric {
-                    symbol: "map"; label: "需探索"; tone: Theme.blue
+                    symbol: "map"; label: "需探索"
                     value: abyssBoard.rooms > 0 ? abyssBoard.rooms + " 层" : "—"
                 }
                 Item { Layout.fillWidth: true }
                 Metric {
                     objectName: "planned-tickets"
-                    symbol: "ticket"; label: "预计用券"; tone: Theme.gold
+                    symbol: "ticket"; label: "预计用券"
                     value: abyssBoard.tickets ? abyssBoard.tickets + " 张" : "—"
                 }
                 Item { Layout.fillWidth: true }
                 Metric {
-                    symbol: "reload"; label: "续行"; tone: Theme.mint
+                    symbol: "resume"; label: "续行"
                     value: abyssBoard.tickets ? (abyssBoard.tickets - 1) + " 次" : "—"
                 }
             }

@@ -6,6 +6,8 @@ Windows 上的《ドットアビス》日常与深渊助手。八项日常按固
 
 页面截图使用示例资源与运行记录。
 
+左下角的看板娘会跟随任务状态切换动作。[空闲和运行时各有四套动作](docs/ui/mascot.gif)，每轮随机播放，切换页面时继续，窗口最小化时暂停。点击小人可以立即换一个动作，不会向游戏发送操作。
+
 ## 开始使用
 
 1. 从 [Releases](../../releases) 下载 Windows 压缩包并解压。游戏需要 BepInEx 6，将 `DotAbyssBridge.dll` 放进游戏目录的 `BepInEx/plugins/DotAbyssBridge/`，启动游戏时加载。

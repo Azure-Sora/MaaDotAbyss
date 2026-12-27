@@ -11,8 +11,10 @@ Item {
     readonly property int current: visited.length ? visited[visited.length - 1] : -1
     readonly property int size: Math.round(Math.min(33, (field.height - 8) / 5, width / 14))
     readonly property int edge: Math.max(19, Math.round(width * 0.05))
-    readonly property var pictures: ({battle: "adventure_intercept", elite: "adventure_forces",
-                                      boss: "classic", shop: "daily_pack", treasure: "claim_idle_reward"})
+    readonly property var pictures: ({
+        battle: "adventure_intercept", elite: "elite", boss: "classic", shop: "shop",
+        treasure: "claim_idle_reward", heal: "heal", event: "event"
+    })
     function px(floor) {
         return Math.round(edge + (floor - chart.start) * (width - edge * 2) / 9)
     }
@@ -107,14 +109,9 @@ Item {
                         anchors.centerIn: parent; size: Math.max(12, Math.round(parent.width * 0.77))
                         name: graph.pictures[pin.kind] || "daily"
                     }
-                    Glyph {
-                        visible: pin.kind === "heal"
-                        name: "heart"; size: Math.round(parent.width * 0.64); color: Theme.mint; solid: true
-                        anchors.centerIn: parent
-                    }
                     LabelText {
-                        visible: pin.kind === "event" || pin.kind === "unknown"
-                        text: pin.kind === "event" ? "?" : "·"; color: Theme.lilac
+                        visible: !graph.pictures[pin.kind]
+                        text: "·"; color: Theme.lilac
                         anchors.centerIn: parent
                         font.family: "Segoe UI"; font.pixelSize: Math.round(graph.size * 0.67); font.weight: Font.Bold
                     }

@@ -21,26 +21,7 @@ Panel {
         if (board.limited) return "房间上限 " + page.cfg.max_rooms + "，将提前停止"
         return "预计第 " + target + " 层" + (page.cfg.settle_mode && (page.old || target < 30) ? "接管" : "结算")
     }
-    color: Theme.rail
-    BoardArt {
-        visible: !route.preview
-        anchors.fill: parent
-        anchors.margins: 2
-        band: route.page.old ? 2 : 1
-        dim: route.graph ? 0.65 : 0.2
-    }
-    Rectangle {
-        anchors.fill: parent
-        anchors.margins: 1
-        visible: !route.preview
-        radius: Theme.radius - 1
-        gradient: Gradient {
-            GradientStop { position: 0; color: "#d20e1024" }
-            GradientStop { position: 0.33; color: "transparent" }
-            GradientStop { position: 0.72; color: "transparent" }
-            GradientStop { position: 1; color: "#e80b1022" }
-        }
-    }
+    color: "#171f33"
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 4
@@ -52,7 +33,7 @@ Panel {
             Layout.fillHeight: false
             Layout.preferredHeight: route.board.small ? 32 : 36
             spacing: route.small ? 5 : 8
-            Glyph { name: route.preview ? "screen" : "map"; size: 17; color: Theme.cream }
+            Relic { name: route.preview ? "screen" : "map"; size: 21 }
             LabelText {
                 text: route.preview ? "游戏画面" : route.graph ? "地图路线" : "路线预览"
                 font.weight: Font.DemiBold; color: Theme.strong

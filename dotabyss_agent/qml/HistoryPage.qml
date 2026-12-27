@@ -27,7 +27,7 @@ ColumnLayout {
             anchors.centerIn: parent
             visible: !page.records.length
             spacing: 10
-            Relic { name: "daily"; size: 62; Layout.alignment: Qt.AlignHCenter }
+            Relic { name: "history"; size: 62; Layout.alignment: Qt.AlignHCenter }
             LabelText {
                 text: "还没有运行记录"
                 font.pixelSize: 17; font.weight: Font.DemiBold; color: Theme.strong

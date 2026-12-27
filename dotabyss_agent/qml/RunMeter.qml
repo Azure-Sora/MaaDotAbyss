@@ -11,13 +11,13 @@ Item {
     implicitHeight: 9
     Rectangle {
         anchors.fill: parent
-        color: Theme.rail
+        color: meter.daily ? Theme.border : Theme.rail
         border.color: Theme.border
-        radius: 3
+        radius: meter.daily ? 1 : 3
     }
     Item {
         anchors.fill: parent
-        anchors.margins: 2
+        anchors.margins: meter.daily ? 0 : 2
         Rectangle {
             height: parent.height
             property real fraction: Math.max(0, Math.min(1, meter.position / meter.limit))

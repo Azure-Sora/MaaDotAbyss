@@ -6,45 +6,20 @@ import QtQuick.Layouts
 Item {
     id: camp
     required property var shell
-    readonly property bool ready: scene.status === Image.Ready
+    readonly property bool ready: mascot.ready
     readonly property int port: shell.app.bridgePort
     readonly property color signalColor: port > 0 ? Theme.mint : port === 0 ? Theme.amber : Theme.muted
     implicitHeight: width + 36
     clip: true
 
-    Image {
-        id: scene
+    Mascot {
+        id: mascot
+        working: camp.shell.busy
         anchors.bottom: bridge.top
-        anchors.bottomMargin: -8
-        width: camp.width
+        anchors.bottomMargin: 5
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(Math.round(camp.width * 0.78), camp.height - bridge.height - 6)
         height: width
-        source: "../assets/ui/camp.png"
-        sourceSize: Qt.size(560, 560)
-        mipmap: true
-        opacity: camp.port > 0 ? 1 : 0.62
-        Behavior on opacity { NumberAnimation { duration: 400 } }
-        Rectangle {
-            anchors.fill: parent
-            gradient: Gradient {
-                GradientStop { position: 0; color: Theme.rail }
-                GradientStop { position: 0.38; color: "transparent" }
-                GradientStop { position: 0.82; color: "transparent" }
-                GradientStop { position: 0.97; color: Theme.rail }
-            }
-        }
-        Repeater {
-            model: 5
-            Rectangle {
-                required property int index
-                readonly property int step: ((camp.port > 0 ? camp.shell.sceneTick : 0) + 9 * index) % 24
-                color: index % 2 ? "#ffe18c" : "#ff934b"
-                width: index % 2 ? 2 : 3
-                height: width
-                x: Math.round(scene.width * 0.60 + (index - 2) * 4 + Math.sin(step / 3 + index) * 5)
-                y: Math.round(scene.height * 0.66 - step * 2.4)
-                opacity: Math.max(0, 1 - step / 20)
-            }
-        }
     }
 
     AbstractButton {

@@ -6,7 +6,7 @@ import QtQuick.Layouts
 Rectangle {
     id: rail
     required property var shell
-    readonly property bool ready: camp.ready && daily.iconReady
+    readonly property bool ready: camp.ready && daily.iconReady && history.iconReady
     color: Theme.rail
     implicitWidth: shell.narrow ? 174 : 200
 
@@ -75,7 +75,7 @@ Rectangle {
             spacing: rail.shell.narrow ? 8 : 11
             Relic {
                 id: tabArt
-                name: tab.key === "history" ? "claim_missions" : tab.abyss ? "refresh" : tab.key
+                name: tab.abyss ? "refresh" : tab.key
                 size: 27
                 opacity: tab.current || tab.hovered ? 1 : 0.8
                 scale: tab.hovered && !tab.down ? 1.1 : 1
@@ -110,7 +110,7 @@ Rectangle {
         NavItem { id: daily; key: "daily"; text: "清日常" }
         NavItem { key: "abyss"; text: "深渊探索" }
         Section { text: "工具"; Layout.topMargin: rail.shell.compact ? 13 : 22 }
-        NavItem { key: "history"; text: "运行记录" }
+        NavItem { id: history; key: "history"; text: "运行记录" }
         NavItem { key: "settings"; text: "设置" }
     }
 
