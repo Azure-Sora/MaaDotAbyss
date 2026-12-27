@@ -9,7 +9,15 @@ ColumnLayout {
     required property string title
     required property string summary
     required property string startText
-    required property Component idle
+    required property Component setup
+    required property Component board
+    readonly property var record: own ? run : (app.records.find(r => r.owner === key) || ({}))
+    readonly property bool tight: height - shell.banner.height < 532
+    readonly property int gutter: shell.narrow || tight ? 10 : 14
+    readonly property int panelWidth: Math.round(Math.min(350, Math.max(274, width * 0.354)))
+    property bool preview: false
+    readonly property bool showPreview: live && (key === "daily" || preview)
+    onLiveChanged: preview = false
     property bool ready: true
     readonly property var app: shell.app
     readonly property var run: shell.run
@@ -53,38 +61,23 @@ ColumnLayout {
             }
         }
     }
-    Rectangle {
-        id: noticeBar
-        Layout.fillWidth: true
-        Layout.preferredHeight: page.shell.compact ? 36 : 43
-        Layout.bottomMargin: page.shell.compact ? 7 : 12
-        visible: page.own && !page.live
-        readonly property color tint: Theme.statusColor(page.run.status)
-        radius: 8
-        color: Theme.wash(tint, 0.095)
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 14
-            anchors.rightMargin: 7
-            spacing: 9
-            Glyph { name: "info"; size: 16; color: noticeBar.tint }
-            OverflowText {
-                Layout.fillWidth: true
-                text: page.own ? (page.run.status === "stopped" ? "" : Theme.statusText(page.run.status) + "  ·  ") + page.run.detail : ""
-                color: noticeBar.tint
-                font.pixelSize: 13
-            }
-            AppButton {
-                kind: "quiet"; small: true; text: "查看日志"; glyph: "right"; trailing: true
-                tint: noticeBar.tint
-                onClicked: page.shell.showLog(page.run)
-            }
-        }
-    }
-    Loader {
+    RowLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
-        sourceComponent: page.live ? running : page.idle
+        spacing: page.gutter
+        Loader {
+            objectName: "setup"
+            Layout.minimumWidth: page.panelWidth
+            Layout.maximumWidth: page.panelWidth
+            Layout.fillHeight: true
+            sourceComponent: page.setup
+        }
+        Loader {
+            objectName: page.live ? "live" : "overview"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.minimumWidth: 0
+            sourceComponent: page.board
+        }
     }
-    Component { id: running; LivePanel { shell: page.shell } }
 }

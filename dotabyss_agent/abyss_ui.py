@@ -13,6 +13,7 @@ doc 12 识读层的桥后端实现，实测（2026-08-30）取代模板匹配+�
 import re
 
 from .abyss_plan import Candidate, Route
+from .telemetry import publish
 
 ROOM_TYPES = {
     "battle": "battle", "battleminiboss": "elite", "battleboss": "boss",
@@ -208,6 +209,7 @@ def read_candidates(device, current_floor: int | None = None, log=print) -> list
     """桥直读当前可进入的房间，优先返回视口内的候选。"""
     tree = device.ui_tree(canvas="MapCanvas", max_nodes=30000)
     data = read_map(tree)
+    publish("map", data=data, floor=current_floor)
     cands, memo = [], {}
     for r in data["rooms"]:
         if not r["enterable"] or not r["screen"]:
@@ -225,8 +227,10 @@ def read_candidates(device, current_floor: int | None = None, log=print) -> list
             visible, cx, cy = False, (x0 + x1) // 2, (y0 + y1) // 2
         routes = _routes_from(r, data, memo) if r["type"] != "boss" else ()
         exits = tuple(dict.fromkeys(path[0] for path in routes))
+        node_id = ((current_floor + 1) * 10 + round(r["pos"][0] / 267) + 4
+                   if current_floor is not None and r.get("pos") else None)
         cands.append(Candidate(r["type"], cx, cy, current_floor if current_floor is not None else -1,
-                               visible, r.get("btn_path"), exits, routes))
+                               visible, r.get("btn_path"), exits, routes, node_id))
     order = sorted(range(len(cands)),
                    key=lambda i: (not cands[i].visible, i))
     cands[:] = [cands[i] for i in order]

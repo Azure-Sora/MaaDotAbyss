@@ -102,6 +102,57 @@ public sealed class BridgeBehaviour : MonoBehaviour
         return png;
     }
 
+    // 任务面板定时读取。只查找白名单里的可见文字，不导出主页、头像或整棵地图。
+    internal string BuildOverviewJson()
+    {
+        string scene = SceneManager.GetActiveScene().name;
+        var sb = new StringBuilder(256);
+        sb.Append("{\"scene\":\"").Append(Esc(scene)).Append('"');
+
+        void Add(Transform root, string path, string key)
+        {
+            if (root == null) return;
+            var node = root.Find(path);
+            if (node == null || !node.gameObject.activeInHierarchy) return;
+            var label = node.GetComponent<TMPro.TMP_Text>();
+            if (label == null || !label.isActiveAndEnabled || string.IsNullOrWhiteSpace(label.text)) return;
+            sb.Append(",\"").Append(key).Append("\":\"").Append(Esc(label.text)).Append('"');
+        }
+
+        var header = GameObject.Find("Front/GlobalMenu/RootUI/HeaderRoot");
+        if (header != null)
+        {
+            const string bar = "Header/Default/InfomationBar/";
+            var root = header.transform;
+            Add(root, "SubHeader/Default/TextTitle", "title");
+            Add(root, "SubHeader/Home/Lv/Value", "level");
+            Add(root, bar + "Stamina/Body/Value", "stamina");
+            Add(root, bar + "PurchasePoint/Body/Value", "gems");
+            Add(root, bar + "Gold/Body/Value", "gold");
+        }
+        if (scene == "NetherTop" || scene == "Nether")
+        {
+            var group = GameObject.Find("UICanvas/RootUI/UIGroup");
+            if (group != null && scene == "NetherTop")
+            {
+                var fresh = group.transform.Find("Scene_NetherTop2");
+                var top = fresh != null && fresh.gameObject.activeInHierarchy
+                    ? fresh : group.transform.Find("Scene_NetherTop");
+                Add(top, "Challenge/Icon/Value", "tickets");
+            }
+            else if (group != null)
+            {
+                var ui = group.transform.Find("UI");
+                Add(ui, "L/StageName/Base/Text", "floor");
+                Add(ui, "R/Gauge_Abyss/Gauge/Info/Value", "erosion");
+                Add(ui, "R/NetherCoinHeader/NetherCoinHeader/Key/Body/Value", "keys");
+                Add(ui, "R/NetherCoinHeader/NetherCoinHeader/Coin/Body/Value", "coins");
+                Add(ui, "CenterAnchor/NetherCombatPower/Value", "power");
+            }
+        }
+        return sb.Append('}').ToString();
+    }
+
     // ---- UI 树导出（主线程） -------------------------------------------
 
     internal string BuildUiJson(int maxNodes = 4000, int maxDepth = 40, string canvasFilter = null)

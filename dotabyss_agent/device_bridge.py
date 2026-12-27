@@ -1,5 +1,6 @@
 """通过 BepInEx 桥读取渲染画面和 UI 树并执行后台输入。"""
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -78,6 +79,37 @@ def bridge_post_bytes(path: str, params: dict | None = None, port: int = DEFAULT
         raise BridgeError(data.get("error", f"HTTP {e.code}")) from None
     except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
         raise BridgeError(f"桥连接失败: {e.__class__.__name__}") from None
+
+
+def read_overview(info: dict) -> dict:
+    """0.4+ 的可见 HUD 摘要。旧版桥仍可执行任务，空闲不轮询整棵 UI 树。"""
+    version = re.match(r"(\d+)\.(\d+)", str(info.get("plugin", "")))
+    if not version or tuple(map(int, version.groups())) < (0, 4):
+        return {}
+    raw = bridge_post("overview", port=int(info["port"]), timeout=1.5)
+    scene = raw.get("scene", "")
+    out = {"scene": scene}
+    if scene in ("Nether", "NetherTop"):
+        title = raw.get("title", "").strip()
+        if "禁踏" in title:
+            out["version"] = "refresh"
+        elif title in ("深渊", "深淵"):
+            out["version"] = "classic"
+    for key in ("level", "stamina", "gems", "gold", "tickets", "power", "coins",
+                "keys", "erosion", "floor"):
+        value = re.sub(r"<[^>]*>|[,\s]", "", str(raw.get(key, "")))
+        if key == "stamina":
+            pair = re.fullmatch(r"(\d{1,7})/(\d{1,7})", value)
+            if pair:
+                out["stamina"], out["maxStamina"] = map(int, pair.groups())
+            continue
+        if key == "floor":
+            value = re.sub(r"(フロア目|层|層|F)$", "", value)
+        if key == "tickets":
+            value = value.removeprefix("×")
+        if re.fullmatch(r"[0-9]{1,12}", value):
+            out[key] = int(value)
+    return out
 
 
 class BridgeDevice:

@@ -7,7 +7,7 @@ from collections import deque
 from copy import deepcopy
 from datetime import datetime
 
-from . import abyss, runner
+from . import abyss, runner, telemetry
 from .abyss_battle import BattleStrategy
 from .abyss_modes import AbyssMode
 from .device_bridge import BridgeDevice
@@ -39,7 +39,8 @@ def ledger_view(mode, ledger):
     colors = {c: ledger.buffs.get(c, 0) for c in ("safe", "rush", "impact", "risk")}
     return dict(floor=ledger.floor, erosion=ledger.erosion, keys=ledger.keys, coins=ledger.coins,
                 slots=ledger.total_codes(), cap=ledger.carry_cap, fallen=None if old else ledger.fallen,
-                colors=colors, combo={} if old else {c: ledger.combo(c) for c in colors})
+                colors=colors, combo={} if old else {c: ledger.combo(c) for c in colors},
+                levels={} if old else dict(ledger.levels))
 
 
 def optional_brain(provider, allow_rescue, task_id, log=print):
@@ -146,7 +147,7 @@ class RunEngine:
                              mode="daily" if owner == "daily" else "abyss",
                              target=target, strategy=strategy.value, running=True, stopping=False,
                              started=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                             status="running", current=ids[0], results=[], ledger={},
+                             status="running", current=ids[0], results=[], ledger={}, view={},
                              detail="正在连接游戏", duration=0)
             self._revision += 1
             self.worker = threading.Thread(target=self._execute, args=(work, args),
@@ -184,6 +185,11 @@ class RunEngine:
             self._logs.append(time.strftime("%H:%M:%S  ") + str(text).strip())
             self._revision += 1
 
+    def _observe(self, event, data):
+        with self._lock:
+            if telemetry.update(self._run["view"], event, data):
+                self._revision += 1
+
     def _execute(self, work, args):
         start = time.monotonic()
         try:
@@ -192,7 +198,8 @@ class RunEngine:
             self._check()
             with self._lock:
                 self._device = device
-            status, detail = work(device, *args)
+            with telemetry.observe(self._observe):
+                status, detail = work(device, *args)
         except _Cancelled:
             status, detail = "stopped", "已停止，游戏已经收到的操作仍可能继续"
         except Exception as exc:
@@ -200,6 +207,8 @@ class RunEngine:
         with self._lock:
             r = self._run
             self._device = None
+            if "battle" in r["view"]:
+                r["view"]["battle"]["active"] = False
             if not r["results"] or r["results"][-1]["task"] != r["current"]:
                 r["results"].append(dict(type="result", mode=r["mode"], task=r["current"],
                                          status="incomplete" if status == "stopped" else status,

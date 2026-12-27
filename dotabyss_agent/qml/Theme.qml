@@ -63,4 +63,22 @@ QtObject {
     }
     function strategyIndex(key) { return key === "collapse" ? 1 : 0 }
     function strategyKey(i) { return i === 1 ? "collapse" : "auto" }
+    function number(value) {
+        return value == null ? "—" : String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
+    }
+    function scene(info, port) {
+        if (port < 1) return port < 0 ? "连接中" : "游戏未连接"
+        const scenes = {
+            Home: "游戏主页", Title: "标题画面", TitleLoading: "加载中", Nether: "深渊地图",
+            NetherTop: "深渊大厅", ExplorationBattle: "战斗中", ExplorarionNetherResult: "战斗结算",
+            QuestSelect: "冒险", UnionRequest: "势力任务", Shop: "商店", DisasterTop: "迎击战",
+            DisasterBattle: "迎击战中", DisasterResult: "迎击结算", IdleExploration: "探索队",
+            Tavern: "酒馆", ExploreResult: "战斗结算"
+        }
+        return scenes[info.scene] || "游戏已连接"
+    }
+    function room(kind) {
+        return ({battle: "普通战斗", elite: "精英战", boss: "首领战", treasure: "宝箱",
+                 event: "事件", heal: "回复", shop: "商店"})[kind] || "未知房间"
+    }
 }

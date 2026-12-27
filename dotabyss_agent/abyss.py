@@ -16,6 +16,7 @@ from .abyss_modes import AbyssMode, Ledger
 from .abyss_plan import Candidate, FINAL_FLOOR, GOLD_BAG_PRICE, Route, pick_debuff
 from .abyss_ui import VIEW_H, VIEW_W, _walk_path, hud_from_tree, read_candidates, shop_routes
 from .config import ASSETS, LOCAL_DIR
+from .telemetry import publish
 from .ui_tree import loading, observe_buttons, wait_transition_done, walk as _walk_active
 
 
@@ -505,6 +506,7 @@ def _result_step(device, led: Ledger, brain, log=print, tree: dict | None = None
                 return False
             _ack_received_page(device, led, brain, log=log, tree=fresh)
             device.click_by_path(close)
+            publish("grid", tree=fresh, source="reward", floor=led.floor)
             log(f"  关闭浮层 → {close[-50:]}")
             return True
         return _skip_overlay_by_corner(device, log=log)
@@ -518,6 +520,8 @@ def _result_step(device, led: Ledger, brain, log=print, tree: dict | None = None
         log(f"  点击 {path.rsplit('/', 1)[-1]}")
         _ready_tree(device, lambda t: t.get("scene") != tree.get("scene") or _result_state(t) != path,
                     "结算后回图", timeout=45)
+        if fresh.get("scene") == "ExplorarionNetherResult":
+            publish("grid", tree=fresh, source="battle", floor=led.floor)
         return True
     return False
 
@@ -645,6 +649,8 @@ def _handle_code_popup(device, led: Ledger, brain, log=print) -> None:
     _close_out_popup(device, popup, log=log)
     led.grant(o["name"], color, o["level"])
     led.grant_ack_pending = o["name"]
+    if debuff:
+        publish("debuff", floor=led.floor, name=o["name"], description=o["desc"])
     level = f" Lv.{led.levels[o['name']]}" if mode is AbyssMode.REFRESH else ""
     log(f"  拿码 {o['name']}{level}（{color}，战力 {o['power']}）")
 
@@ -1255,6 +1261,7 @@ def _shop_buy_one(device, offer: dict, led: Ledger, log=print, *, final_shop=Fal
         device.click_by_path(close)
         _ready_tree(device, lambda t: purchased(t) == "sold", "商品售罄")
     led.coins = coins - offer["price"]
+    publish("purchase", floor=led.floor, name=offer["name"], price=offer["price"])
     if offer["code"]:
         led.grant(offer["name"], offer["color"])
 
@@ -1544,6 +1551,8 @@ def _send_items(device, log=print) -> None:
         log("  [安全箱] 没有可寄送的物品")
     _ready_tree(device, lambda t: not any(on and n["name"] == _SEND_POPUP
                                          for n, on in _walk_active_tree(t)), "安全箱关闭")
+    if box.filled and box.confirm:
+        publish("sent", count=box.filled)
 
 
 def boss_floor_continue(device, led: Ledger, settle: bool, log=print) -> None:
@@ -1567,6 +1576,7 @@ def boss_floor_continue(device, led: Ledger, settle: bool, log=print) -> None:
                 raise AbyssStop("归还确认内容不符，未点击")
             device.click_by_path(_button(tree, confirm))
         result = _ready_tree(device, lambda t: _settled_floor(t) == led.floor, "归还结算", timeout=45)
+        publish("grid", tree=result, source="returned", floor=led.floor)
         _reconcile_classic_counts(result, led, log)
         return
     _use_ticket(device, log)
@@ -2293,10 +2303,12 @@ def _choose_room(device, cands, led: Ledger, log=print) -> Candidate:
             visible = [c for c in cands if c.visible] if attempt else []
             room = mode.planner.pick_room(visible or cands, led)
             if room.visible or attempt:
+                publish("plan", id=room.node_id, route=(room.type,))
                 return room
         else:
             room, route = mode.planner.plan_route(cands, led)
             if room.visible:
+                publish("plan", id=room.node_id, route=route)
                 if route[-1] == "boss":
                     shops = [f"{i}F" for i, kind in enumerate(route, led.floor + 1) if kind == "shop"]
                     log(f"  至 {led.floor + len(route)}F 预计普通战斗 {route.count('battle')}，"
@@ -2333,6 +2345,7 @@ def run_to_floor(device, led: Ledger, brain=None, log=print,
             if settled > mode.max_floor:
                 raise AbyssStop("结算层数与所选版本不符")
             led.floor = settled
+            publish("grid", tree=tree, source="returned", floor=settled)
             _reconcile_classic_counts(tree, led, log)
             status = "settled" if rules.ticket_decision(led) == "settle" else "ended_early"
             return {"status": status, "floor": led.floor, "rooms": rooms}
@@ -2406,6 +2419,7 @@ def run_to_floor(device, led: Ledger, brain=None, log=print,
         log(f"[{rooms + 1}] 进入 {led.floor + 1}F 侵蚀{led.erosion} 币{led.coins} 钥匙{led.keys} → {room.type} @ ({room.x},{room.y})")
         try:
             enter_room(device, room, log=log)
+            publish("entered", id=room.node_id, floor=led.floor + 1, kind=room.type)
             resolve_room(device, room, led, brain, log=log, battle_strategy=battle_strategy)
         except Exception as e:
             if isinstance(e, AbyssStop) or ZOMBIE_POPUP_MSG in str(e):

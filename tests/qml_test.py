@@ -20,7 +20,9 @@ from PySide6.QtCore import QCoreApplication, QEvent, Qt, qInstallMessageHandler
 from PySide6.QtGui import QFontDatabase, QImage
 from PySide6.QtTest import QTest
 
-from dotabyss_agent import abyss, gui, modelstore, runner, usage
+from dotabyss_agent import abyss, gui, modelstore, runner, telemetry, usage
+from abyss_refresh_test import map_frame
+from dotabyss_agent.abyss_ui import read_map
 from dotabyss_agent.abyss_modes import AbyssMode
 from dotabyss_agent.control import EngineCommands
 from dotabyss_agent.desktop import Desktop
@@ -125,6 +127,55 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(self.prefs.daily["checked"], IDS)
         self.factory.assert_not_called()
 
+    def test_home_resources_history_and_remaining_selection(self):
+        self.desk._connection(123, dict(scene="Home", level=60, stamina=87, maxStamina=412))
+        self.assertEqual(self.item("home-level").property("text"), "Lv. 60")
+        self.assertEqual(self.item("home-stamina").property("amount"), "87 / 412")
+        self.desk._connection(0)
+        self.assertEqual(self.item("home-stamina").property("amount"), "—")
+        self.desk._records = [dict(owner="daily", id="y", title="清日常", duration=19,
+                                   started=self.desk._today.isoformat() + " 00:05:10",
+                                   detail="完成", status="done",
+                                   results=[dict(task=t, status="done", detail="完成") for t in IDS[:2]])]
+        self.desk.historyChanged.emit()
+        self.settle()
+        self.assertEqual(self.item("today-meter").property("position"), 2)
+        self.click("pending-tasks")
+        self.assertEqual(self.prefs.daily["checked"], IDS[2:])
+        self.click("day-0")
+        self.assertEqual(self.item("day-detail").property("text"), "运行记录")
+        self.click("day-6")
+        self.assertEqual(self.item("day-detail").property("text"), "最近日志")
+        self.factory.assert_not_called()
+
+    def test_one_abyss_entry_and_passive_map(self):
+        self.click("nav-abyss")
+        self.click("plan-stop-3")
+        self.assertEqual(self.prefs.abyss["refresh"]["target"], 30)
+        self.assertEqual(self.item("planned-tickets").property("value"), "3 张")
+        self.desk.save("refresh", {"max_rooms": 15})
+        self.settle()
+        self.assertEqual(self.item("planned-tickets").property("value"), "2 张")
+        self.assertIn("提前停止", self.item("route-hint").property("text"))
+        self.click("version-classic")
+        self.desk._connection(123, dict(scene="NetherTop", version="classic", tickets=45))
+        self.desk.save("classic", {"start_floor": 40, "target": 40})
+        self.settle()
+        self.assertFalse(self.item("run-button").isEnabled())
+        self.click("nav-daily")
+        self.click("nav-abyss")
+        self.assertEqual(self.window.property("pageKey"), "classic")
+        nodes = telemetry.map_nodes(read_map(map_frame(10)), 10)
+        self.desk._connection(123, dict(scene="Nether", version="refresh", floor=10,
+                                       chart=dict(start=11, nodes=nodes, visited=[], plan=[])))
+        self.settle()
+        self.assertTrue(self.item("plan-stop-0"))
+        self.click("version-refresh")
+        self.assertTrue(self.item("room-112"))
+        self.assertEqual(self.item("run-meter").property("position"), 10)
+        self.assertFalse(any(x.isVisible() and x.objectName() == "nav-classic" for x in items(self.window.contentItem())))
+        self.factory.assert_not_called()
+
     def test_art_and_compact_layout(self):
         # 图片来自本地，所有勾选行和策略在最小窗口都无需滚动。
         atlas = self.item("journeys")
@@ -142,10 +193,10 @@ class WindowTest(unittest.TestCase):
                 self.assertLessEqual(rect.bottom(), height)
                 self.assertGreaterEqual(rect.height(), 39)
                 bottom = rect.bottom()
-            for key in ("daily", "refresh", "classic", "history", "settings"):
+            for key in ("daily", "abyss", "history", "settings"):
                 self.assertFalse(self.item("label-" + key).property("truncated"), key)
         for key, band in (("refresh", 1), ("classic", 2), ("daily", 0)):
-            self.click("nav-" + key)
+            self.click("nav-abyss" if key == "refresh" else "version-classic" if key == "classic" else "nav-daily")
             self.assertIs(self.item("journeys"), atlas)
             self.assertEqual(atlas.property("band"), band)
         self.click("nav-history")
@@ -160,7 +211,7 @@ class WindowTest(unittest.TestCase):
         self.factory.assert_not_called()
 
     def test_boss_floor_route(self):
-        self.click("nav-refresh")
+        self.click("nav-abyss")
         for i in (0, 2, 1):
             self.click(f"target-{i}")
             self.assertEqual(Preferences(self.root).abyss["refresh"]["target"], (i + 1) * 10)
@@ -168,7 +219,7 @@ class WindowTest(unittest.TestCase):
         self.factory.assert_not_called()
 
     def test_abyss_parameters_and_cancel(self):
-        self.click("nav-refresh")
+        self.click("nav-abyss")
         self.click("target-2")
         self.pick("battle-strategy", Qt.Key_Down)
         self.pick("settle-mode", Qt.Key_Down)
@@ -187,7 +238,7 @@ class WindowTest(unittest.TestCase):
         cfg = Preferences(self.root).abyss["refresh"]
         self.assertEqual((cfg["target"], cfg["settle_mode"], cfg["battle_strategy"]), (30, 1, "collapse"))
         self.assertEqual((cfg["quota"]["safe"], cfg["max_rooms"]), (7, 29))
-        self.click("nav-classic")
+        self.click("version-classic")
         self.assertEqual(self.item("classic-target").property("value"), 40)
         self.pick("checkpoint", Qt.Key_End)
         self.assertFalse(self.item("run-button").isEnabled())
@@ -219,7 +270,7 @@ class WindowTest(unittest.TestCase):
         self.click("service-sheet-submit")
         self.assertEqual(self.store.key("demo"), "mock-key")
         self.assertEqual(self.store.get("demo")["model"], "updated")
-        self.click("nav-refresh")
+        self.click("nav-abyss")
         self.click("advanced")
         self.pick("provider", Qt.Key_Down)
         self.click("rescue")
@@ -246,6 +297,11 @@ class WindowTest(unittest.TestCase):
         entered = threading.Event()
 
         def play(device, ledger, *, log, **kw):
+            for floor in (0, 10):
+                telemetry.publish("map", data=read_map(map_frame(floor)), floor=floor)
+            telemetry.publish("battle_start")
+            telemetry.publish("battle", active=True, mana=7, casts=4, members=3, shield=True)
+            telemetry.publish("purchase", floor=10, name="装备袋", price=100)
             log("等待紫盾")
             entered.set()
             for _ in range(320):
@@ -257,20 +313,39 @@ class WindowTest(unittest.TestCase):
         for key in ("refresh", "classic"):
             ledger = AbyssMode(key).planner.AbyssLedger(10, 45, 1, 334, buffs={"safe": 6})
             entered.clear()
+            self.factory.return_value.screenshot.reset_mock()
             with patch.object(abyss, "prepare_run", return_value=ledger), \
                     patch.object(abyss, "run_to_floor", side_effect=play):
-                self.click("nav-" + key)
+                self.click("nav-abyss" if key == "refresh" else "version-classic" if key == "classic" else "nav-daily")
                 self.click("run-button")
                 self.until(entered.is_set)
+                self.until(lambda: self.desk.run["view"].get("battle", {}).get("active"))
+                self.assertEqual(self.item("battle-status").property("text"), "紫盾中")
+                self.assertEqual(self.item("mana-value").property("text"), "能量  7 / 10")
+                self.item("room-112")
+                self.click("previous-map")
+                self.item("room-12")
+                self.click("next-map")
+                self.item("room-112")
+                self.click("loot-open")
+                self.assertEqual(self.item("loot-rows").property("count"), 1)
+                self.key(Qt.Key_Escape)
+                self.desk.capture()
+                self.factory.return_value.screenshot.assert_not_called()
+                self.click("toggle-preview")
                 self.desk.capture()
                 self.until(lambda: bool(self.desk.preview))
                 self.assertTrue(self.item("preview").property("source").toString().startswith("image://game/"))
+                self.click("expand-preview")
+                self.key(Qt.Key_Escape)
+                self.click("toggle-preview")
+                self.assertFalse(self.desk.preview)
                 self.assertEqual(self.desk.run["ledger"]["floor"], 10)
                 meter = self.item("run-meter")
                 self.assertEqual(meter.property("step"), 10)
                 self.assertEqual(meter.property("position"), 10)
                 self.assertEqual(meter.property("goal"), self.prefs.abyss[key]["target"])
-                self.assertFalse(self.item("label-" + key).property("truncated"))
+                self.assertFalse(self.item("label-abyss").property("truncated"))
                 self.assertRegex(self.item("heading-subtitle").property("text"), r"已运行 \d+:\d\d")
                 old_id = self.desk.run["id"]
                 self.pick("live-strategy", Qt.Key_Down)
@@ -288,12 +363,19 @@ class WindowTest(unittest.TestCase):
                 self.click("run-button")
                 self.until(lambda: not self.desk.run["running"])
                 self.assertEqual(self.desk.records[0]["status"], "stopped")
+                self.assertFalse(self.desk.records[0]["view"]["battle"]["active"])
+                self.item("room-112")
+                self.click("toggle-plan")
+                self.item("plan-stop-0")
+                self.click("toggle-plan")
+                self.item("room-112")
                 self.desk._show_image(old_id, QImage(10, 10, QImage.Format_RGB32))
                 self.assertEqual(self.desk.preview, "")
         self.click("nav-history")
         self.click("record-1")
         self.key(Qt.Key_Escape)
         self.assertEqual(len(RunEngine(self.prefs).history()), 2)
+        self.assertEqual(RunEngine(self.prefs).history()[0]["view"]["charts"][-1]["start"], 11)
 
     def test_external_daily_and_close(self):
         def progress(ids, *, stop_event, event_cb, **kwargs):
@@ -320,7 +402,8 @@ class WindowTest(unittest.TestCase):
 
     def test_manual_target_entry_and_remembered_empty_selection(self):
         self.click("select-all")
-        self.click("nav-classic")
+        self.click("nav-abyss")
+        self.click("version-classic")
         self.click("classic-target")
         QTest.keyClick(self.window, Qt.Key_A, Qt.ControlModifier)
         for key in (Qt.Key_1, Qt.Key_5, Qt.Key_0, Qt.Key_Return):

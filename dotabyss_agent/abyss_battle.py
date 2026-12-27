@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Callable
 
+from .telemetry import publish
+
 
 MAX_MANA = 10
 PAIR_DELAY = 2.0
@@ -199,6 +201,7 @@ class BattleController:
         self.toggle_at = None
         self.wrong_crystal = False
         self.casts = 0
+        self.hud = None
         self.remaining = None
         self.reserve_for_shield = reserve_for_shield
         self.shield_seen = False
@@ -213,7 +216,7 @@ class BattleController:
 
     def step(self, device, tree: dict, strategy: BattleStrategy, now: float, log=print) -> float:
         """返回下次检查前的间隔。技能播放、读条和切换过程均以游戏状态为准。"""
-        hud = read_battle(tree)
+        self.hud = hud = read_battle(tree)
         self.remaining = hud.remaining if hud else None
         # 只累计连续、可点击的满能量双人状态。普通预览临时掉到 2 人不享受保底。
         pair = (strategy is BattleStrategy.COLLAPSE and hud is not None and hud.available
@@ -382,11 +385,17 @@ def play_battle(device, battle_strategy: StrategySource = BattleStrategy.AUTO, *
     controller = BattleController(reserve_for_shield=reserve_for_shield, allow_revive=allow_revive)
     last_fallen = None
     finishing = False
+    publish("battle_start")
+
+    def finished():
+        publish("battle_end", casts=controller.casts)
+        return controller.casts
+
     while time.monotonic() - progress_at < timeout:
         strategy = BattleStrategy(battle_strategy() if callable(battle_strategy) else battle_strategy)
         if finishing:
             if device.ui_tree(max_nodes=10).get("scene") == result_scene:
-                return controller.casts
+                return finished()
             time.sleep(0.2)
             continue
         # AUTO 时优先读独立开关画布，定期复查倒计时。切入手动时立即恢复全量读取。
@@ -394,7 +403,7 @@ def play_battle(device, battle_strategy: StrategySource = BattleStrategy.AUTO, *
                 and time.monotonic() < next_full_check):
             probe = device.ui_tree(canvas="BaseButton_S_Explore_AutoOn", max_nodes=16)
             if probe.get("scene") == result_scene:
-                return controller.casts
+                return finished()
             if probe.get("scene") != battle_scene or any(
                     c["name"] == "BaseButton_S_Explore_AutoOn" and c.get("active", True)
                     for c in probe.get("canvases", ())):
@@ -402,7 +411,7 @@ def play_battle(device, battle_strategy: StrategySource = BattleStrategy.AUTO, *
                 continue
         tree = device.ui_tree(max_nodes=16000)
         if tree.get("scene") == result_scene:
-            return controller.casts
+            return finished()
         if tree.get("scene") != battle_scene:
             time.sleep(0.2)
             continue
@@ -413,6 +422,15 @@ def play_battle(device, battle_strategy: StrategySource = BattleStrategy.AUTO, *
             strategy = BattleStrategy(battle_strategy())
         try:
             delay = controller.step(device, tree, strategy, now, log)
+            hud = controller.hud
+            if hud:
+                publish("battle", active=True, mana=hud.mana, cost=hud.cost,
+                        members=hud.portraits if hud.preview and "崩坏" in hud.name else hud.members,
+                        remaining=hud.remaining, casts=controller.casts, auto=hud.auto,
+                        fallen=None if hud.fallen is None else len(hud.fallen),
+                        shield=hud.shield, hold=controller.hold_until,
+                        reviving=controller.reviving or controller.saving_for_revive,
+                        preview=hud.preview)
             if on_fallen and controller.fallen is not None and controller.fallen != last_fallen:
                 last_fallen = controller.fallen
                 on_fallen(len(last_fallen))
@@ -425,7 +443,7 @@ def play_battle(device, battle_strategy: StrategySource = BattleStrategy.AUTO, *
             # 点下的瞬间可能正好击破 Boss，先复读一帧，绝不在结算动画上补点。
             fresh = device.ui_tree(max_nodes=16000)
             if fresh.get("scene") == result_scene:
-                return controller.casts
+                return finished()
             if not any(_result_effect(c) or _time_left(c) == 0
                        for c in fresh.get("canvases", ()) if c["name"] == "UICanvas"):
                 raise

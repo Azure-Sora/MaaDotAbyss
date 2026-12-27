@@ -9,12 +9,18 @@ ApplicationWindow {
     readonly property var run: app.run
     readonly property bool busy: !!run.running
     readonly property bool watching: visible && visibility !== Window.Minimized && busy && run.owner === pageKey
-    onWatchingChanged: app.watchPreview(watching)
+    readonly property bool previewActive: watching && page.item instanceof TaskPage && (page.item as TaskPage).showPreview
+    onPreviewActiveChanged: app.watchPreview(previewActive)
+    readonly property string mapMode: visible && visibility !== Window.Minimized && !busy
+                                      && ["refresh", "classic"].includes(pageKey) ? pageKey : ""
+    onMapModeChanged: app.watchMap(mapMode)
     readonly property bool narrow: width < 1040
     readonly property int inset: narrow ? 18 : Math.min(40, Math.round(width * 0.024))
     readonly property bool compact: height < 660
     readonly property alias banner: panorama
     property string pageKey: "daily"
+    property string abyssMode: "refresh"
+    onPageKeyChanged: if (pageKey === "classic" || pageKey === "refresh") abyssMode = pageKey
     property bool quitAfterStop: false
     title: "DotAbyss"
     color: Theme.base
@@ -90,8 +96,8 @@ ApplicationWindow {
             anchors.horizontalCenter: parent.horizontalCenter
             sourceComponent: {
                 switch (rootWindow.pageKey) {
-                case "refresh": return refresh
-                case "classic": return classic
+                case "refresh":
+                case "classic": return abyss
                 case "history": return history
                 case "settings": return settings
                 default: return daily
@@ -102,8 +108,7 @@ ApplicationWindow {
         }
     }
     Component { id: daily; DailyPage { shell: rootWindow } }
-    Component { id: refresh; AbyssPage { shell: rootWindow; version: "refresh" } }
-    Component { id: classic; AbyssPage { shell: rootWindow; version: "classic" } }
+    Component { id: abyss; AbyssPage { shell: rootWindow } }
     Component { id: history; HistoryPage { shell: rootWindow } }
     Component { id: settings; SettingsPage { shell: rootWindow } }
 

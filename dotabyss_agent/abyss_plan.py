@@ -37,6 +37,7 @@ class Candidate:
     btn_path: str | None = None
     exits: tuple[str, ...] = ()  # 沿可见道路推断的下一层房型，未知留空
     routes: tuple[Route, ...] = ()  # 从本房出去的各条路线，不含本房，最远到下一位 Boss
+    node_id: int | None = field(default=None, compare=False, repr=False)  # 地图展示用，和屏幕坐标无关
 
 
 @dataclass

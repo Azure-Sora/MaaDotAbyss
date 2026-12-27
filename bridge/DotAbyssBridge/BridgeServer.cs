@@ -174,6 +174,9 @@ public sealed class BridgeServer
                     return (200, task.Result, "image/png");
                 }
 
+                case "overview":
+                    return (200, Json(RunOnMain(_owner.BuildOverviewJson)), "application/json");
+
                 case "ui":
                 {
                     var p = ParseJson(body);

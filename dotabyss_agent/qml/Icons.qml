@@ -10,6 +10,13 @@ QtObject {
         settings: 12, daily: 13, refresh: 14, classic: 15
     })
     readonly property var paths: ({
+        bolt: "M14 2 4 14h7l-1 8 10-12h-7Z",
+        gem: "M6 4h12l4 6-10 11L2 10Z M2 10h20M9 10l3-6 3 6-3 11Z",
+        ticket: "M2 5h20v5a2 2 0 0 0 0 4v5H2v-5a2 2 0 0 0 0-4Z M15 6v2 M15 11v2 M15 16v2",
+        clock: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 6v6l4 2",
+        map: "M2 5l7-3 6 3 7-3v17l-7 3-6-3-7 3Z M9 2v17M15 5v17",
+        heart: "M12 21 4 13C-2 5 7 1 12 6c5-5 14-1 8 7Z",
+        expand: "M4 10V4h6 M14 4h6v6 M20 14v6h-6 M10 20H4v-6",
         coin: "M12 2a10 10 0 1 1 0 20 10 10 0 1 1 0-20 M12 6l4 6-4 6-4-6Z",
         erosion: "M12 2C9 7 4 11 4 14a8 8 0 0 0 16 0c0-3-5-7-8-12ZM9 10c0 2 6 2 6 5 0 4-6 3-6 0",
         key: "M16 2a6 6 0 1 0 0 12 6 6 0 1 0 0-12 M12 12 3 21H2v-4l2-2h3v-3l3-3 M17 6h.5",

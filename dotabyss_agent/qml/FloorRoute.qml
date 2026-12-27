@@ -8,8 +8,8 @@ Item {
     id: route
     required property int target
     signal selected(int floor)
-    implicitWidth: 327
-    implicitHeight: 52
+    implicitWidth: 246
+    implicitHeight: 37
 
     Rectangle {
         height: 2
@@ -35,8 +35,8 @@ Item {
             readonly property bool current: route.target === floorNumber
             objectName: "target-" + index
             text: floorNumber + " 层"
-            width: 87
-            height: 42
+            width: Math.floor((route.width - 20) / 3)
+            height: 35
             x: (route.width - width) * index / 2
             anchors.verticalCenter: parent.verticalCenter
             hoverEnabled: true
@@ -54,10 +54,10 @@ Item {
             }
             contentItem: Item {
                 RowLayout {
-                    spacing: 10
+                    spacing: 6
                     anchors.centerIn: parent
                     Diamond {
-                        size: 8
+                        size: 6
                         border.color: option.current ? Theme.cream : Theme.muted
                         color: option.current ? Theme.gold : Theme.panel
                     }
@@ -65,7 +65,7 @@ Item {
                         text: option.text
                         color: option.current ? Theme.gold : Theme.text
                         font.weight: option.current ? Font.Bold : Font.Medium
-                        font.pixelSize: 15
+                        font.pixelSize: 14
                     }
                 }
             }

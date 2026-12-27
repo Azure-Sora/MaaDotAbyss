@@ -2,14 +2,58 @@
 from __future__ import annotations
 
 import threading
+from datetime import date, timedelta
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication, QImage
 from PySide6.QtQuick import QQuickImageProvider
 
 from . import modelstore, runner, usage
-from .device_bridge import bridge_info
+from .abyss_ui import read_map
+from .device_bridge import bridge_info, bridge_post, read_overview
 from .engine import Busy, RunEngine, _Cancelled
+from .telemetry import map_nodes
+
+
+def current_map(info, hud, previous):
+    """仅在手动查看当前深渊时读一次地图。同一进程、版本、层数复用，转场结果丢弃。"""
+    floor = hud["floor"]
+    if previous and previous.get("pid") == info.get("pid") and all(
+            previous.get(k) == hud[k] for k in ("version", "floor")):
+        return previous
+    tree = bridge_post("ui", {"canvas": "MapCanvas", "max_nodes": 30000},
+                       port=info["port"], timeout=3)
+    if tree.get("scene") != "Nether":
+        return None
+    nodes = map_nodes(read_map(tree), floor)
+    if not nodes:
+        return None
+    after = read_overview(info)
+    if any(after.get(k) != hud[k] for k in ("scene", "version", "floor")):
+        return None
+    return dict(pid=info["pid"], version=hud["version"], floor=floor,
+                start=floor // 10 * 10 + 1, nodes=nodes, visited=[], plan=[])
+
+
+def daily_week(records, today):
+    """按本机开始日期统计最近七天。重复执行只计一次完成，时长则累计。"""
+    days = {}
+    for offset in range(6, -1, -1):
+        day = today - timedelta(days=offset)
+        days[day.isoformat()] = dict(day=day.day, month=day.month, weekday="一二三四五六日"[day.weekday()],
+                                     ids=[], sessions=0, duration=0, last="")
+    known = {t.id for t in runner.TASKS}
+    for record in records:
+        day = days.get(record["started"][:10])
+        if not day or record["owner"] != "daily":
+            continue
+        day["sessions"] += 1
+        day["duration"] += record["duration"]
+        day["last"] = day["last"] or record["id"]
+        for r in record["results"]:
+            if r["task"] in known and r["status"] == "done" and r["task"] not in day["ids"]:
+                day["ids"].append(r["task"])
+    return list(days.values())
 
 
 class GameImage(QQuickImageProvider):
@@ -38,7 +82,7 @@ class Desktop(QObject):
     requestQuit = Signal()
     discovered = Signal(int, list, str)
 
-    _checked = Signal(int)
+    _checked = Signal(int, dict)
     _captured = Signal(str, QImage)
 
     def __init__(self, engine: RunEngine, *, monitor=True, providers=modelstore.store):
@@ -53,7 +97,11 @@ class Desktop(QObject):
         self._run = {}
         self._recent = []
         self._records = engine.history()
+        self._today = date.today()
         self._port = -1
+        self._overview = {}
+        self._watch_map = ""
+        self._monitor = monitor
         self._checking = False
         self._capturing = False
         self._watching = False
@@ -63,6 +111,7 @@ class Desktop(QObject):
         self.requestQuit.connect(self.refresh)
         self.refresh()
         self._timer(120, self.refresh)
+        self._timer(30000, self._calendar)
         if monitor:
             self._timer(5000, self.probe)
             self._timer(2800, self.capture)
@@ -99,6 +148,15 @@ class Desktop(QObject):
     def records(self):
         return self._records
 
+    def _calendar(self):
+        if date.today() != self._today:
+            self._today = date.today()
+            self.historyChanged.emit()
+
+    @Property("QVariantList", notify=historyChanged)
+    def dailyWeek(self):
+        return daily_week(self._records, self._today)
+
     @Property("QVariantMap", notify=historyChanged)
     def lastDaily(self):
         latest = {}
@@ -115,6 +173,10 @@ class Desktop(QObject):
     @Property(int, notify=connectionChanged)
     def bridgePort(self):
         return self._port
+
+    @Property("QVariantMap", notify=connectionChanged)
+    def overview(self):
+        return self._overview
 
     @Slot()
     def refresh(self):
@@ -186,24 +248,51 @@ class Desktop(QObject):
         if self._checking or self._closed.is_set():
             return
         self._checking = True
+        version = self._watch_map
+        previous = self._overview.get("chart")
 
         def check():
             info = bridge_info(timeout=0.65)
+            overview = {}
+            if info:
+                try:
+                    overview = read_overview(info)
+                    if (version and overview.get("scene") == "Nether"
+                            and overview.get("version") == version and "floor" in overview
+                            and not self.engine.status()["running"]):
+                        chart = current_map(info, overview, previous)
+                        if chart:
+                            overview["chart"] = chart
+                except Exception:
+                    pass  # 转场或旧插件不影响在线状态，也不沿用上一场景的资源
             if not self._closed.is_set():
-                self._checked.emit(int(info["port"]) if info else 0)
+                self._checked.emit(int(info["port"]) if info else 0, overview)
 
         threading.Thread(target=check, name="bridge-ping", daemon=True).start()
 
-    @Slot(int)
-    def _connection(self, port):
+    @Slot(str)
+    def watchMap(self, version):
+        self._watch_map = version
+        if version and self._monitor and self._overview.get("scene") == "Nether":
+            self.probe()
+
+    @Slot(int, dict)
+    def _connection(self, port, overview=None):
         self._checking = False
-        if self._port != port:
+        if self._port != port or self._overview != (overview or {}):
             self._port = port
+            self._overview = overview or {}
             self.connectionChanged.emit()
 
     @Slot(bool)
     def watchPreview(self, visible):
         self._watching = visible
+        if visible:
+            QTimer.singleShot(0, self.capture)
+        elif self._preview:
+            self._preview = ""
+            self.images.frame = QImage()
+            self.previewChanged.emit()
 
     def capture(self):
         if not self._watching:

@@ -31,8 +31,9 @@ Rectangle {
         id: tab
         required property string key
         readonly property bool iconReady: tabArt.ready
-        readonly property bool current: rail.shell.pageKey === key
-        readonly property bool running: rail.shell.busy && rail.shell.run.owner === key
+        readonly property bool abyss: key === "abyss"
+        readonly property bool current: abyss ? ["refresh", "classic"].includes(rail.shell.pageKey) : rail.shell.pageKey === key
+        readonly property bool running: rail.shell.busy && (abyss ? rail.shell.run.mode === "abyss" : rail.shell.run.owner === key)
         objectName: "nav-" + key
         focusPolicy: Qt.StrongFocus
         Layout.fillWidth: true
@@ -42,7 +43,7 @@ Rectangle {
         Accessible.role: Accessible.PageTab
         Accessible.selected: current
         HoverHandler { cursorShape: Qt.PointingHandCursor }
-        onClicked: rail.shell.pageKey = key
+        onClicked: rail.shell.pageKey = abyss ? (running ? rail.shell.run.owner : rail.shell.abyssMode) : key
         background: Rectangle {
             radius: 6
             border.color: tab.visualFocus ? Theme.gold : tab.current ? "#64513d" : "transparent"
@@ -74,7 +75,7 @@ Rectangle {
             spacing: rail.shell.narrow ? 8 : 11
             Relic {
                 id: tabArt
-                name: tab.key === "history" ? "claim_missions" : tab.key
+                name: tab.key === "history" ? "claim_missions" : tab.abyss ? "refresh" : tab.key
                 size: 27
                 opacity: tab.current || tab.hovered ? 1 : 0.8
                 scale: tab.hovered && !tab.down ? 1.1 : 1
@@ -107,8 +108,7 @@ Rectangle {
         }
         Section { text: "任务" }
         NavItem { id: daily; key: "daily"; text: "清日常" }
-        NavItem { key: "refresh"; text: "刷新版深渊" }
-        NavItem { key: "classic"; text: "旧版深渊" }
+        NavItem { key: "abyss"; text: "深渊探索" }
         Section { text: "工具"; Layout.topMargin: rail.shell.compact ? 13 : 22 }
         NavItem { key: "history"; text: "运行记录" }
         NavItem { key: "settings"; text: "设置" }
