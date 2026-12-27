@@ -6,7 +6,7 @@
 
 页面：
 - 任务：任务勾选、运行参数、启停控制、运行日志
-- 深渊：自动刷深渊（入场→监督推进→结算），账本实时上屏
+- 刷新版深渊与旧版深渊分别配置，账本实时上屏
 - 监控：游戏画面实时预览 + LLM 决策流时间线（每步截图/动作/思考）
 
 选型依据见 docs/research/10-UI框架选型调研.md。
@@ -53,6 +53,8 @@ from qfluentwidgets import (
 from qfluentwidgets.components.widgets.spin_box import SpinButton, SpinIcon
 from qfluentwidgets.common.style_sheet import isDarkTheme
 
+from .abyss_battle import BattleStrategy
+from .abyss_modes import AbyssMode
 from .config import LOCAL_DIR, ROOT
 from .modelstore import discover_models, store
 from .control import CtlError, ControlServer, SHOTS_DIR, save_frame
@@ -64,7 +66,7 @@ from .usage_page import UsagePage
 PREVIEW_W, PREVIEW_H = 512, 288   # 1280x720 缩放
 THUMB_W, THUMB_H = 160, 90        # 时间线缩略图
 MAX_CARDS = 120                   # 决策流保留步数
-ABYSS_PARAMS_PATH = LOCAL_DIR / "abyss_params.json"   # 深渊页参数记忆
+ABYSS_PARAMS_PATH = LOCAL_DIR / "abyss_params.json"   # 拆分前的配置，只读迁移
 
 ACTION_ZH = {"click": "点击 ", "wait": "等待 ", "wait_stable": "等待画面稳定",
              "report": "上报 → ", "skip": "左上角跳页", "auto": "程序接管 → "}
@@ -169,6 +171,7 @@ def _stack_spin_buttons(box):
     """把 InlineSpinBoxBase 横排的上下按钮替换为右侧竖排一列。"""
     for b in (box.upButton, box.downButton):
         box.hBoxLayout.removeWidget(b)
+        b.hide()
         b.deleteLater()
     box.upButton = _VSpinButton(SpinIcon.UP, box)
     box.downButton = _VSpinButton(SpinIcon.DOWN, box)
@@ -767,35 +770,65 @@ class TaskPage(QWidget):
 
 QUOTA_ZH = (("safe", "蓝"), ("rush", "红"), ("impact", "黄"), ("risk", "紫"))
 LEDGER_ZH = (("floor", "层数"), ("erosion", "侵蚀"), ("keys", "钥匙"), ("coins", "金币"),
-             ("impact", "黄码"), ("rush", "红码"), ("safe", "蓝码"), ("risk", "紫码"))
+             ("slots", "持码"), ("fallen", "倒下"), ("impact", "黄等级 / Combo"), ("rush", "红等级 / Combo"),
+             ("safe", "蓝等级 / Combo"), ("risk", "紫等级 / Combo"))
+
+
+CLASSIC_LEDGER_ZH = LEDGER_ZH[:5] + (("impact", "黄码"), ("rush", "红码"),
+                                    ("safe", "蓝码"), ("risk", "紫码"))
 
 
 class AbyssPage(QWidget):
     """自动深渊：入场 → 监督式推进（选房/拿码/事件）→ 到层结算或停机接管。
 
-    封装 abyss.enter_run + run_to_floor（poc/abyss_run 同款实测流程）；
+    封装 abyss.prepare_run + run_to_floor（poc/abyss_run 同款实测流程）；
     账本经 ledger 信号实时上屏；log 回调兼任停止检查点与画面抽帧。
     """
 
-    def __init__(self, state: RunState, parent=None):
+    run_log = Signal(str)
+
+    def __init__(self, state: RunState, parent=None, *, mode=AbyssMode.REFRESH):
         super().__init__(parent)
-        self.setObjectName("abyssPage")
+        self.mode = AbyssMode(mode)
+        self.classic = self.mode is AbyssMode.CLASSIC
+        self.params_path = ABYSS_PARAMS_PATH.with_name(f"abyss_{self.mode.value}_params.json")
+        self.setObjectName("classicAbyssPage" if self.classic else "abyssPage")
         self.state = state
         self._led = None            # AbyssLedger（worker 线程在写，GUI 只读快照）
         self._last_shot = 0.0
 
-        self.status_label = CaptionLabel("待机（游戏停在深渊入口页或深渊地图中即可启动）")
+        self.idle_text = ("可选检查点 · 侵蚀 100 失败 · 按持码数量规划" if self.classic else
+                          "禁踏领域 · 难度 1 · 共 30 层 · 同名代码可升级")
+        self.status_label = CaptionLabel(self.idle_text)
+        self.btn_other = PushButton("切到刷新版" if self.classic else "切到旧版")
+        self.btn_other.setToolTip("只切换工具页面，开始探索时才在游戏内切换入口")
 
         # ---- 启停 ----
         ctrl = CardWidget()
         c = QHBoxLayout(ctrl)
         c.setContentsMargins(16, 10, 16, 10)
         c.setSpacing(8)
-        self.btn_start = PrimaryPushButton(FIF.GLOBE, "开始探索")
+        self.btn_start = PrimaryPushButton(FIF.FLAG if self.classic else FIF.GLOBE, "开始探索")
+        capacity_tip = "入场前请检查装备容量。背包已满时，游戏可能自动分解装备。"
+        self.btn_start.setToolTip("请停在任一深渊主页或当前版本的地图。开始后会自动核对入口。\n" + capacity_tip)
         self.btn_stop = PushButton(FIF.PAUSE, "停止")
         self.btn_stop.setEnabled(False)
         c.addWidget(self.btn_start)
         c.addWidget(self.btn_stop)
+        c.addSpacing(12)
+        c.addWidget(BodyLabel("战斗策略"))
+        self.battle_strategy = ComboBox()
+        self.battle_strategy.addItems([s.label for s in BattleStrategy])
+        self.battle_strategy.setMinimumWidth(126)
+        strategy_tip = ("探索中也可切换。自动战斗开启 AUTO，崩坏连打关闭 AUTO。\n"
+                        "后排至少 3 人可参与且能量足够时释放崩坏。\n满 10 能量且连续 2 秒只有 2 人可参与时，允许两人释放。")
+        if not self.classic:
+            strategy_tip += ("\n崩坏连打在普通战斗中会攒 6 点能量，用支援位「复活」救人。"
+                             "\n本场刚有人倒下时先输出 4 秒，最后 10 秒不攒能量。"
+                             "\n有紫盾标记的 Boss 战先放一次，再留一发能量。"
+                             "\n首个白点消失后等开盾或满能量再放，开盾后恢复连打。")
+        self.battle_strategy.setToolTip(strategy_tip)
+        c.addWidget(self.battle_strategy)
         c.addStretch(1)
         c.addWidget(BodyLabel("模型"))
         self.provider = ComboBox()
@@ -807,46 +840,61 @@ class AbyssPage(QWidget):
         gv = QVBoxLayout(cfg)
         gv.setContentsMargins(16, 10, 16, 10)
         gv.setSpacing(6)
-        self.target = VSpinBox()
-        self.target.setRange(1, 200)
-        self.target.setValue(40)
-        self.start_floor = VSpinBox()
-        self.start_floor.setRange(1, 100)
-        self.start_floor.setValue(20)
+        self.config_card = cfg
+        self.start_floor = None
+        if self.classic:
+            self.start_floor = ComboBox()
+            self.start_floor.addItems(["起点"] + [str(i) for i in self.mode.planner.CHECKPOINTS if i > 1])
+            self.start_floor.setCurrentText("20")
+            self.start_floor.setToolTip("起点从第 1 层开始，检查点需已在游戏内解锁")
+            self.target = VSpinBox()
+            self.target.setRange(1, self.mode.max_floor)
+            self.target.setValue(40)
+            self.target.setToolTip("在达到目标的首个续行点停下")
+        else:
+            self.target = ComboBox()
+            self.target.addItems(["10", "20", "30"])
+            self.target.setCurrentText("20")
+            self.target.setToolTip("从第 1 层开始，默认第 20 层归还")
         self.max_rooms = VSpinBox()
-        self.max_rooms.setRange(1, 200)
+        self.max_rooms.setRange(1, self.mode.max_floor)
         self.max_rooms.setValue(30)
         row1 = QHBoxLayout()
         row1.setSpacing(6)
-        for label, w in (("目标层", self.target), ("起始检查点", self.start_floor),
-                         ("房间上限", self.max_rooms)):
+        if self.classic:
+            row1.addWidget(BodyLabel("起始检查点"))
+            row1.addWidget(self.start_floor)
+        for label, w in (("目标层", self.target), ("房间上限", self.max_rooms)):
             row1.addWidget(BodyLabel(label))
             row1.addWidget(w)
         self.settle_mode = ComboBox()
         self.settle_mode.addItems(["归还结算", "停下接管"])
-        self.settle_mode.setToolTip("到达目标层后的续行界面：直接帰還结算，或停在原地等人工接管")
+        self.settle_mode.setToolTip("达到目标层后在续行页归还或停下接管" if self.classic else
+                                    "10、20 层可归还或接管。30 层若自动结算则直接结束")
         row1.addWidget(BodyLabel("到层后"))
         row1.addWidget(self.settle_mode)
         row1.addStretch(1)
         gv.addLayout(row1)
         row2 = QHBoxLayout()
         row2.setSpacing(6)
-        row2.addWidget(BodyLabel("代码配额"))
+        row2.addWidget(BodyLabel("代码配额" if self.classic else "总等级目标"))
         self.quota_spins: dict[str, VSpinBox] = {}
         for color, zh in QUOTA_ZH:
             sp = VSpinBox()
-            sp.setRange(0, 99)
+            sp.setRange(0, 99 if self.classic else 30)
+            sp.setToolTip("按颜色累计持码数量" if self.classic else
+                          "按颜色累计代码等级，同名升级不占新格，单码最高 3 级")
             self.quota_spins[color] = sp
             row2.addWidget(BodyLabel(zh))
             row2.addWidget(sp)
         self.quota_spins["safe"].setValue(6)
         self.quota_spins["rush"].setValue(3)
-        row2.addWidget(BodyLabel("总上限"))
+        row2.addWidget(BodyLabel("总上限" if self.classic else "持码格数"))
         self.carry_cap = VSpinBox()
-        self.carry_cap.setRange(1, 99)
-        self.carry_cap.setValue(31)
-        self.carry_cap.setToolTip("代码总携带上限：基础 31，随科技树提升。开局会自动按"
-                                  "游戏内浮层实测值校准，此处填写作读取失败时的兜底")
+        self.carry_cap.setRange(1, 99 if self.classic else 10)
+        self.carry_cap.setValue(31 if self.classic else 10)
+        self.carry_cap.setToolTip(("基础 31，随科技树提升。" if self.classic else "难度 1 默认 10 格。")
+                                  + "优先使用游戏内实测上限")
         row2.addWidget(self.carry_cap)
         row2.addStretch(1)
         gv.addLayout(row2)
@@ -855,13 +903,15 @@ class AbyssPage(QWidget):
         ledger_card = CardWidget()
         lh = QHBoxLayout(ledger_card)
         lh.setContentsMargins(16, 8, 16, 8)
-        lh.setSpacing(20)
+        lh.setSpacing(10)
         self.ledger_vals: dict[str, StrongBodyLabel] = {}
-        for key, zh in LEDGER_ZH:
+        for key, zh in (CLASSIC_LEDGER_ZH if self.classic else LEDGER_ZH):
             box = QVBoxLayout()
             box.setSpacing(0)
             box.addWidget(CaptionLabel(zh))
             val = StrongBodyLabel("-")
+            if not self.classic and key in self.quota_spins:
+                val.setToolTip("左侧为该色代码总等级，右侧为扣除冲突色后预计生效的 Combo")
             self.ledger_vals[key] = val
             box.addWidget(val)
             holder = QWidget()
@@ -877,15 +927,18 @@ class AbyssPage(QWidget):
         self.log_box.setReadOnly(True)
         self.log_box.setFont(QFont("Consolas", 9))
         self.log_box.document().setMaximumBlockCount(2000)
+        self.log_box.setPlaceholderText(capacity_tip + "　续行时按列表顺序填满安全箱并寄送。")
         lv.addWidget(self.log_box)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 24, 24, 12)
         lay.setSpacing(10)
         head = QHBoxLayout()
-        head.addWidget(TitleLabel("深渊"))
+        head.addWidget(TitleLabel(self.mode.label))
         head.addStretch(1)
         head.addWidget(self.status_label)
+        head.addSpacing(8)
+        head.addWidget(self.btn_other)
         lay.addLayout(head)
         lay.addWidget(ctrl)
         lay.addWidget(cfg)
@@ -894,47 +947,82 @@ class AbyssPage(QWidget):
 
         self.btn_start.clicked.connect(self._start)
         self.btn_stop.clicked.connect(self._stop)
-        state.sig.log.connect(self.log_box.append)
+        self.run_log.connect(self.log_box.append)
         state.sig.ledger.connect(self._on_ledger)
         state.sig.result.connect(self._on_result)
         state.sig.running.connect(self._on_running)
         self._load_params()
+        self._battle_choice = tuple(BattleStrategy)[self.battle_strategy.currentIndex()]
+        self.battle_strategy.currentIndexChanged.connect(self._change_battle_strategy)
 
-    # ---- 参数记忆（.local/abyss_params.json：下次打开恢复上次填的值） ----
+    def _change_battle_strategy(self, index):
+        if index < 0:
+            return
+        # 工作线程只读枚举快照，不访问 Qt 控件。配置卡锁定时也允许切换。
+        self._battle_choice = tuple(BattleStrategy)[index]
+        self._save_params()
+        if self.mode.task_id in self.state.current_ids:
+            self.run_log.emit(f"[战斗] 已选择{self._battle_choice.label}，在战斗界面同步 AUTO")
+
+    def _target_floor(self):
+        return self.target.value() if self.classic else int(self.target.currentText())
+
+    def _start_floor(self):
+        return self.mode.planner.CHECKPOINTS[self.start_floor.currentIndex()] if self.classic else 1
 
     def _save_params(self):
         data = {
-            "target": self.target.value(),
-            "start_floor": self.start_floor.value(),
+            "target": self._target_floor(),
             "max_rooms": self.max_rooms.value(),
             "settle_mode": self.settle_mode.currentIndex(),
+            "battle_strategy": self._battle_choice.value,
             "quota": {c: sp.value() for c, sp in self.quota_spins.items()},
             "carry_cap": self.carry_cap.value(),
         }
+        if self.classic:
+            data["start_floor"] = self._start_floor()
         try:
-            ABYSS_PARAMS_PATH.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        except OSError:
-            pass
+            self.params_path.parent.mkdir(parents=True, exist_ok=True)
+            self.params_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        except OSError as exc:
+            self.run_log.emit(f"配置保存失败（{exc}）")
 
     def _load_params(self):
+        # 老版配置包含检查点，短期发布的刷新版配置不含检查点。各页只读自己的那一种。
+        path = self.params_path if self.params_path.exists() else ABYSS_PARAMS_PATH
         try:
-            data = json.loads(ABYSS_PARAMS_PATH.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, json.JSONDecodeError):
             return
-        for key, w in (("target", self.target), ("start_floor", self.start_floor),
-                       ("max_rooms", self.max_rooms), ("carry_cap", self.carry_cap)):
+        if not isinstance(data, dict) or self.classic != ("start_floor" in data):
+            return
+        target = data.get("target")
+        if self.classic:
+            if isinstance(target, int):
+                self.target.setValue(target)
+            start = data["start_floor"]
+            points = self.mode.planner.CHECKPOINTS
+            if start in points:
+                self.start_floor.setCurrentIndex(points.index(start))
+        elif target in (10, 20, 30):
+            self.target.setCurrentText(str(int(target)))
+        for key, w in (("max_rooms", self.max_rooms), ("carry_cap", self.carry_cap)):
             v = data.get(key)
-            if isinstance(v, (int, float)):
-                w.setValue(int(v))       # 超范围时 Qt 自动钳回合法区间
+            if isinstance(v, int):
+                w.setValue(v)
+        try:
+            strategy = BattleStrategy(data.get("battle_strategy", "auto"))
+        except ValueError:
+            strategy = BattleStrategy.AUTO
+        self.battle_strategy.setCurrentText(strategy.label)
         sm = data.get("settle_mode")
         if isinstance(sm, int) and 0 <= sm < self.settle_mode.count():
             self.settle_mode.setCurrentIndex(sm)
         quota = data.get("quota")
         if isinstance(quota, dict):
             for c, sp in self.quota_spins.items():
-                v = quota.get(c)
-                if isinstance(v, (int, float)):
-                    sp.setValue(int(v))
+                if isinstance(quota.get(c), int):
+                    sp.setValue(quota[c])
 
     # ---- 启停 ----
 
@@ -951,77 +1039,88 @@ class AbyssPage(QWidget):
             InfoBar.warning("提示", "有任务/教学/深渊正在进行", parent=self,
                             position=InfoBarPosition.TOP, duration=2500)
             return
-        target = self.target.value()
-        start_floor = self.start_floor.value()
-        if start_floor > target:
-            InfoBar.warning("提示", "起始检查点不能高于目标层", parent=self,
+        target, start = self._target_floor(), self._start_floor()
+        try:
+            self.mode.validate(start, target)
+        except ValueError as exc:
+            InfoBar.warning("提示", str(exc), parent=self,
                             position=InfoBarPosition.TOP, duration=2500)
             return
         quota = {c: sp.value() for c, sp in self.quota_spins.items() if sp.value() > 0}
         self.state.stop_event.clear()
         self.state.mode = "abyss"
-        self.state.current_ids = ["abyss"]
+        self.state.current_ids = [self.mode.task_id]
         self._led = None
         self._last_shot = 0.0
         for val in self.ledger_vals.values():
             val.setText("-")
-        args = (target, start_floor, quota, self.provider.currentText(), self.max_rooms.value(),
+        args = (target, start, quota, self.provider.currentText(), self.max_rooms.value(),
                 "takeover" if self.settle_mode.currentIndex() == 1 else "settle",
                 self.carry_cap.value())
         self._save_params()     # 启动即记住本次填法，下次打开自动恢复
         self.state.worker = threading.Thread(target=self._work, args=args, daemon=True)
-        self.state.worker.start()
         self.state.sig.running.emit(True)
+        self.state.worker.start()
 
     def _stop(self):
+        if self.mode.task_id not in self.state.current_ids:
+            return
         self.state.stop_event.set()
-        self.status_label.setText("停止中（下一个日志点生效；战斗等待中需等本场结束）…")
+        self.status_label.setText("停止中…")
 
-    def _work(self, target, start_floor, quota, provider, max_rooms, settle_mode="settle",
-              carry_cap=31):
+    def _work(self, target, start, quota, provider, max_rooms, settle_mode="settle",
+              carry_cap=None):
         s = self.state.sig
         stop = self.state.stop_event
 
-        class StopRequested(Exception):
+        class StopRequested(BaseException):
             pass
 
+        def report(line: str):
+            self.run_log.emit(line)
+            s.log.emit(f"[{self.mode.label}] {line}")
+
         def log(line: str):
-            s.log.emit(line)
+            report(line)
             if stop.is_set():
                 raise StopRequested()
             self._maybe_frame()
             if self._led is not None:
                 s.ledger.emit(self._snapshot())
 
+        def current_strategy():
+            if stop.is_set():
+                raise StopRequested()
+            return self._battle_choice
+
         try:
-            from .abyss import enter_run, restore_held_codes, run_to_floor
-            from .abyss_plan import AbyssLedger
-            from .abyss_ui import read_hud
+            from .abyss import prepare_run, run_to_floor
             from .brain import Brain
 
             device = self.state.get_device()
+            if not hasattr(device, "ui_tree"):
+                raise RuntimeError("深渊需要 DotAbyssBridge，请确认桥插件在线")
             device.bring_to_front()
-            enter_run(device, start_floor, log=log)
-            hud = read_hud(device)
-            log(f"[开局] HUD: {hud}")
-            led = AbyssLedger(
-                floor=hud.get("floor", start_floor), erosion=hud.get("erosion", 0),
-                keys=hud.get("keys", 0), coins=hud.get("coins", 0),
-                quota=quota, target_floor=target, carry_cap=carry_cap)
+            led = prepare_run(device, self.mode, start, target, quota, carry_cap, log=log)
             self._led = led
-            restore_held_codes(device, led, log=log)   # 续局持码恢复 + 上限按游戏校准
-            brain = Brain(provider=provider)   # 未知名代码 → 视觉定色入册
-            brain.task_ctx = "abyss"
+            s.ledger.emit(self._snapshot())
+            try:
+                brain = Brain(provider=provider)
+                brain.task_ctx = self.mode.task_id
+            except Exception as exc:
+                log(f"[深渊] 模型未就绪（{type(exc).__name__}），仅使用本地识别")
+                brain = None
+            log(f"[战斗] {self._battle_choice.label}，探索中可切换")
             r = run_to_floor(device, led, brain=brain, max_rooms=max_rooms, log=log,
-                             settle_mode=settle_mode)
+                             settle_mode=settle_mode, battle_strategy=current_strategy)
             log(f"===== 深渊结束: {json.dumps(r, ensure_ascii=False)}")
-            s.result.emit({"type": "result", "task": "abyss", "status": r.get("status", "?")})
+            s.result.emit({"type": "result", "task": self.mode.task_id, "status": r.get("status", "?")})
         except StopRequested:
-            s.log.emit("[深渊] 已停止——可重新从检查点继续")
-            s.result.emit({"type": "result", "task": "abyss", "status": "stopped"})
+            report("已停止，可从当前地图继续")
+            s.result.emit({"type": "result", "task": self.mode.task_id, "status": "stopped"})
         except Exception as e:
-            s.log.emit(f"[深渊异常] {e.__class__.__name__}: {e}")
-            s.result.emit({"type": "result", "task": "abyss", "status": "failed"})
+            report(f"[深渊异常] {e.__class__.__name__}: {e}")
+            s.result.emit({"type": "result", "task": self.mode.task_id, "status": "failed"})
         finally:
             self._led = None
             self.state.clear_run()
@@ -1030,21 +1129,27 @@ class AbyssPage(QWidget):
     # ---- 槽 ----
 
     def _on_ledger(self, snap: dict):
+        if snap.get("task") != self.mode.task_id:
+            return
         for key, val in self.ledger_vals.items():
             v = snap.get(key)
             if v is not None:
                 val.setText(str(v))
 
     def _on_result(self, r: dict):
-        if r.get("task") != "abyss":
+        if r.get("task") != self.mode.task_id:
             return
         status = r.get("status")
         tip = {
             "settled": ("深渊完成", "已到目标层并结算", InfoBar.success, 5000),
+            "defeated": ("深渊战败", "已停在战败提示，请在游戏内查看结算", InfoBar.warning, -1),
+            "insurance": ("深渊战败", "已暂停，请在游戏内决定是否使用「ロストシグナル」保住物品", InfoBar.warning, -1),
+            "ended_early": ("探索提前结束", "未到目标层，已回到结算画面", InfoBar.warning, -1),
+            "target_reached": ("深渊到层", "已达目标，未找到续行页，请手动确认结算", InfoBar.warning, -1),
             "takeover": ("深渊到层", "已到目标层，停在续行界面等人工接管", InfoBar.warning, -1),
             "rooms_exhausted": ("房间上限", "已推进到房间上限但未到结算点", InfoBar.warning, 5000),
             "no_candidates": ("深渊受阻", "地图上没有候选房间，请人工看一眼", InfoBar.error, -1),
-            "stopped": ("深渊已停止", "进度保留，可从检查点继续", InfoBar.warning, 5000),
+            "stopped": ("深渊已停止", "可从当前地图继续", InfoBar.warning, 5000),
             "failed": ("深渊异常", "详见下方日志", InfoBar.error, -1),
         }.get(status)
         if tip:
@@ -1052,23 +1157,26 @@ class AbyssPage(QWidget):
             maker(title, text, parent=self, position=InfoBarPosition.TOP, duration=dur)
 
     def _on_running(self, running: bool):
+        own = running and self.mode.task_id in self.state.current_ids
         self.btn_start.setEnabled(not running)
-        self.btn_stop.setEnabled(running)
-        if not running:
-            self.status_label.setText("待机")
-
-    # ---- 内部 ----
+        self.btn_stop.setEnabled(own)
+        self.config_card.setEnabled(not own)
+        self.provider.setEnabled(not own)
+        self.status_label.setText("正在探索" if own else "其他任务运行中" if running else self.idle_text)
 
     def _snapshot(self) -> dict:
         led = self._led
         if led is None:
             return {}
-        hud_keys = getattr(led, "keys", None)   # 兼容旧账本对象（字段已统一为 keys）
+        counts = {c: led.buffs.get(c, 0) for c, _ in QUOTA_ZH}
+        if not self.classic:
+            counts = {c: f"{v} / {led.combo(c)}" for c, v in counts.items()}
         return {
-            "floor": led.floor, "erosion": led.erosion,
-            "keys": led.getkeys if hud_keys is None else hud_keys,
-            "coins": led.coins,
-            **{c: led.buffs.get(c, 0) for c, _ in QUOTA_ZH},
+            "task": self.mode.task_id,
+            "floor": led.floor, "erosion": led.erosion, "keys": led.keys,
+            "coins": led.coins, "slots": f"{led.total_codes()}/{led.carry_cap}",
+            "fallen": None if self.classic else led.fallen,
+            **counts,
         }
 
     def _maybe_frame(self):
@@ -1811,32 +1919,33 @@ class MainWindow(FluentWindow):
 
         self.monitor = MonitorPage(self.state)
         self.tasks = TaskPage(self.state, self.monitor)
-        self.abyss = AbyssPage(self.state)
+        self.abyss = AbyssPage(self.state, mode=AbyssMode.REFRESH)
+        self.abyss_classic = AbyssPage(self.state, mode=AbyssMode.CLASSIC)
+        self.abyss.btn_other.clicked.connect(lambda: self.switchTo(self.abyss_classic))
+        self.abyss_classic.btn_other.clicked.connect(lambda: self.switchTo(self.abyss))
         self.teach = TeachPage(self.state, self.tasks)
         self.models = ModelPage(self.state)
         self.usage = UsagePage()
 
         self.addSubInterface(self.tasks, FIF.PLAY, "任务")
-        self.addSubInterface(self.abyss, FIF.GLOBE, "深渊")
+        self.addSubInterface(self.abyss, FIF.GLOBE, self.abyss.mode.label)
+        self.addSubInterface(self.abyss_classic, FIF.FLAG, self.abyss_classic.mode.label)
         self.addSubInterface(self.monitor, FIF.CAMERA, "监控")
         self.addSubInterface(self.teach, FIF.ADD, "新建任务")
         self.addSubInterface(self.usage, FIF.HISTORY, "用量")
         self.addSubInterface(self.models, FIF.ROBOT, "模型")
 
-        # 模型页变更 → 任务/深渊/教学三页下拉联动
+        # 模型页变更后同时刷新两个深渊入口的模型列表
         self.state.sig.providers_changed.connect(self._refresh_provider_combos)
         self._refresh_provider_combos()
 
-        # 1100px 默认窗宽下深渊参数行才放得下：侧栏保持图标模式，不自动展开
-        self.navigationInterface.setMinimumExpandWidth(1200)
-
+        # 默认窗宽下同时显示两个入口的名称。缩窄窗口时保留图标与页内切换。
+        self.navigationInterface.setExpandWidth(172)
+        self.navigationInterface.setMinimumExpandWidth(1050)
         self.resize(1100, 720)
         self.setMinimumSize(960, 640)
+        self.navigationInterface.expand(useAni=False)
         self.setWindowTitle("DotAbyss Agent")
-
-    def _refresh_provider_combos(self):
-        for page in (self.tasks, self.abyss, self.teach):
-            page.refresh_providers()
 
         # 控制面：本进程承载引擎，CLI 经 .local/ctl.json 附着（docs/research/13）
         self.ctl = GuiCtlAdapter(self.state, self.tasks, self)
@@ -1845,6 +1954,10 @@ class MainWindow(FluentWindow):
         port = self.ctl_server.start()
         self.state.sig.log.emit(
             f"[ctl] 控制接口已启动 127.0.0.1:{port}（发现文件 .local/ctl.json）")
+
+    def _refresh_provider_combos(self):
+        for page in (self.tasks, self.abyss, self.abyss_classic, self.teach):
+            page.refresh_providers()
 
     def closeEvent(self, event):
         # 先停控制面与运行任务，再断开跨线程信号，避免事件投递到已销毁的控件

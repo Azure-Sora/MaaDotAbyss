@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from dotabyss_agent.abyss_plan import (
-    AbyssLedger, Candidate, effective_erosion_cost, erosion_step, event_score,
+    AbyssLedger, Candidate, effective_erosion_cost, event_order,
     parse_event_desc, pick_code, pick_event, pick_heal, pick_room, pick_treasure,
     room_value, ticket_decision,
 )
@@ -22,14 +22,18 @@ def led(**kw) -> AbyssLedger:
 # ---- 选房 ----
 cands = [Candidate("battle", 300, 400, 21), Candidate("elite", 800, 420, 21),
          Candidate("treasure", 600, 380, 21)]
-assert pick_room(cands, led()).type == "elite", "精英权重最高"
-
-l = led(erosion=85)
-heal_c = Candidate("heal", 500, 400, 21)
-assert pick_room(cands + [heal_c], l).type == "heal", "侵蚀过安全线回复房飙升"
-
-l = led(erosion=95)
-assert pick_room(cands + [heal_c], l).type == "heal", "接近硬顶近乎必选"
+assert pick_room(cands, led()).type == "treasure"
+assert pick_room(cands, led(keys=0)).type == "battle"
+shop = Candidate("shop", 400, 400, 21)
+event = Candidate("event", 500, 400, 21)
+assert pick_room(cands + [shop], led(coins=300)) is shop
+assert pick_room(cands + [shop], led(coins=299)).type == "treasure"
+assert pick_room([shop, cands[1]], led(keys=0)) is shop
+assert pick_room([event, cands[0]], led(erosion=195)) is cands[0]
+event.exits = ("elite",)
+assert pick_room([event, cands[0]], led()).type == "battle"
+event.exits = ("battle", "elite")
+assert pick_room([event, cands[0]], led()) is cands[0]
 
 # ---- buff 择取 ----
 l = led(buffs={"safe": 2})
@@ -62,69 +66,65 @@ l = led(buffs={"safe": 31}, quota={"impact": 0, "rush": 0, "safe": 40, "risk": 0
 r = pick_code([{"color": "safe", "power": 900}], l, 2)
 assert r == ("skip", None), f"满仓应放弃: {r}"
 
+# 同名升级不占额外格子，按总等级补 Combo。满格可升级，满级不得再选。
+l = led(buffs={}, carry_cap=1, quota={"safe": 3})
+l.grant("护盾", "safe")
+dup = {"name": "护盾", "color": "safe", "power": 200}
+new = {"name": "新码", "color": "safe", "power": 1000}
+assert pick_code([new, dup], l, 1) == ("take", 1)
+l.grant("护盾", "safe")
+assert l.total_codes() == 1 and l.buffs["safe"] == 2
+assert pick_code([dup], l, 1) == ("take", 0)
+l.grant("护盾", "safe")
+l.grant("护盾", "safe")
+assert l.total_codes() == 1 and l.buffs["safe"] == l.levels["护盾"] == 3
+assert pick_code([dup, new], l, 0) == ("skip", None)
+assert pick_code([dict(dup, level=2)], led(carry_cap=1, slots=1), 0) == ("take", 0)
+
+l = led(buffs={}, quota={"safe": 6, "risk": 0}, slots=2)
+l.grant("护盾", "safe", current=2)
+assert l.total_codes() == 2 and l.buffs["safe"] == 3 and l.combo("safe") == 3
+l.grant("风险", "risk")
+assert l.combo("safe") == 2 and l.combo("risk") == 0 and l.total_codes() == 3
+l.grant("冲击", "impact")
+l.grant("冲锋", "rush")
+assert l.combo("rush") == l.combo("impact") == 0
+
 # ---- 回复房 ----
 assert pick_heal(led()) == "purify", "默认浄化"
 assert pick_heal(led(hp_lost_pct=60)) == "rest", "事件连扣血后休憩"
 
-# ---- 事件 ----
-opts = [
-    {"hp_cost": 10, "erosion_cost": 40, "code_gain": True},   # 偷货：扣血10 侵蚀+40 拿码
-    {"hp_cost": 0, "erosion_cost": 0, "item_gain": False},    # （示例第三项）纯观察
-]
-l = led(erosion=20)
-i = pick_event(opts, l)
-assert i == 0, f"侵蚀余量充足时拿码选项最优: {i}"
-
-l = led(erosion=95)  # 侵蚀+40 会顶穿安全线 → 重罚
-opts2 = [{"hp_cost": 10, "erosion_cost": 40, "code_gain": True},
-         {"hp_cost": 0, "erosion_cost": 0}]
-assert pick_event(opts2, l) == 1, "高危侵蚀选项应被绕开"
-
-# HP 预算过滤：已扣 25%，预算 30 → 10% 扣血选项不可选
-l = led(hp_lost_pct=25)
-opts3 = [{"hp_cost": 10, "erosion_cost": 0, "code_gain": True},
-         {"hp_cost": 5, "erosion_cost": 30}]
-assert pick_event(opts3, l) == 1, "超预算的选项被过滤，选 5% 扣血项"
-
-# 全超预算 → least-bad（先保 HP）
-l = led(hp_lost_pct=30)
-opts4 = [{"hp_cost": 20, "erosion_cost": 0}, {"hp_cost": 40, "erosion_cost": -30}]
-assert pick_event(opts4, l) == 0, "全超预算选 HP 代价最小项"
-
-# ---- 侵蚀安全线（2026-09-03 收紧：41F 侵蚀60 连吃两个 +侵蚀事件爆线事故） ----
-# 41F 事故场景复现：侵蚀 60 时 +20 拿码选项，投影 80 触安全线 → 拦截
-l = led(erosion=60)
-opts_safe = [{"hp_cost": 0, "erosion_cost": 20, "code_gain": True},
-             {"hp_cost": 0, "erosion_cost": 0}]
-assert pick_event(opts_safe, l) == 1, "投影触安全线(60+20=80)的侵蚀选项应被拦截"
-# 余量内（45+20=65 < 80）仍允许拿收益
-l = led(erosion=45)
-assert pick_event(opts_safe, l) == 0, "安全线余量内拿码选项照常最优"
-
-# unknown 侵蚀代价（文案解析不出数字，如「浸食率がMAXまで上昇」）→ 直接不可行：
-# 41F 教训——读不懂的卡连收益描述都可能是错的，不做低侵蚀赌博
+# ---- 事件：跨 100 不会失败，保血优先，缺省效果的免费离开也参与排序 ----
+for erosion in (0, 80, 99, 100, 199, 225):
+    options = [{"hp_cost": 10, "code_gain": True},
+               {"erosion_cost": 40, "code_gain": True}, {}]
+    assert event_order(options, led(erosion=erosion)) == [1, 2, 0]
+    assert pick_event(options[:2], led(erosion=erosion)) == 1
+assert pick_event([{"hp_cost": 30}, {"hp_cost": 5}], led()) == 1
+assert pick_event([{"coin_cost": 105, "item_gain": True},
+                   {"coin_cost": 52, "code_gain": True}, {}], led()) == 2
+assert pick_event([{"coin_gain": 60}, {}], led()) == 0
 p = parse_event_desc("浸食率がMAXまで上昇")
-assert p["erosion_unknown"] and effective_erosion_cost(p) == 40, "unknown 按 40 保守"
-l = led(erosion=20)
-opts_unk = [{"hp_cost": 0, "erosion_unknown": True, "item_gain": True},
-            {"hp_cost": 0, "erosion_cost": 0}]
-assert pick_event(opts_unk, l) == 1, "unknown 侵蚀选项任何侵蚀位都不可行"
+assert p["erosion_unknown"] and effective_erosion_cost(p) == 40
+assert pick_event([dict(p, item_gain=True), {}], led()) == 1
+assert parse_event_desc("侵食率20％上昇")["erosion_cost"] == 20
+assert parse_event_desc("アビスコイン30獲得")["coin_gain"] == 30
 
-# 全选项都带侵蚀且触线 → least-bad 选侵蚀代价最小项
-l = led(erosion=85)
-opts5 = [{"hp_cost": 0, "erosion_cost": 30}, {"hp_cost": 0, "erosion_cost": 10}]
-assert pick_event(opts5, l) == 1, "触线死局选侵蚀代价最小项"
-
-# ---- 选房：高侵蚀时事件房降权（事件强制选一项，常含侵蚀/扣血代价） ----
-l = led(erosion=65)
-ev = Candidate("event", 500, 400, 21)
-ba = Candidate("battle", 300, 400, 21)
-assert room_value(ev, l) <= 2.0 < room_value(ba, l), "侵蚀≥safe-20 事件房让位战斗"
-assert pick_room([ev, ba], l).type == "battle", "高侵蚀时优先战斗房"
-l = led(erosion=30)
-assert pick_room([ev, ba], l).type == "event", "低侵蚀时事件房照常优先"
-
+for text in ("HP−40%", "HPが40％減少", "扣除40%生命值", "失去40%HP", "生命值减少40％"):
+    assert parse_event_desc(text)["hp_cost"] == 40, text
+assert parse_event_desc("侵蚀+40")["erosion_cost"] == 40
+assert parse_event_desc("消耗10个深渊硬币")["coin_cost"] == 10
+assert pick_event([parse_event_desc("特殊なバトル開始"), parse_event_desc("浸食率20上昇")], led()) == 1
 # ---- 事件效果解析（26F/28F 勘探 dump 真实样本，rich 标签剥离） ----
+for text in ("<color=#ff8232>カオスコード付与</color>", "カオスコードを１個獲得", "获得混沌代码", "赋予一个混沌代码"):
+    forced = parse_event_desc(text)
+    assert forced["chaos_code"] and not forced["code_gain"], text
+    assert pick_event([forced, parse_event_desc("特殊なバトル開始")], led()) == 1
+    assert pick_event([forced, parse_event_desc("HP80%減少")], led()) == 0
+    assert pick_event([dict(forced, coin_gain=100), {}], led()) == 1
+for text in ("カオスコード解除", "消除混沌代码", "アビスコード獲得", "获得深渊代码"):
+    assert not parse_event_desc(text)["chaos_code"], text
+
 p = parse_event_desc("<color=#4cf37b>浸食率10減少</color>")
 assert (p["erosion_gain"], p["erosion_unknown"]) == (10, False)
 p = parse_event_desc("<color=#4cf37b>アビスコード獲得</color>\r\n<color=#ff8232>HP40%減少</color>")
@@ -149,19 +149,11 @@ tk_er = {"kind": "erosion", "erosion_cost": 40, "interactable": True}
 assert pick_treasure([tk_key, tk_hp, tk_er], led(erosion=5)) == 0, "有钥匙无脑用钥匙"
 assert pick_treasure([tk_key, tk_hp, tk_er], led(erosion=70)) == 0, "高侵蚀有钥匙也是钥匙"
 assert pick_treasure([tk_key, tk_hp, tk_er], led(erosion=70, hp_lost_pct=50)) == 0
-# 钥匙为 0（不可选）时按 HP/侵蚀止损链
-tk_key0 = {"kind": "key", "key_cost": 1, "interactable": False}
-assert pick_treasure([tk_key0, tk_hp, tk_er], led(erosion=5)) == 1, "无钥匙+新鲜HP → HP"
-assert pick_treasure([tk_key0, tk_hp, tk_er], led(erosion=5, hp_lost_pct=30)) == 2, \
-    "无钥匙+HP不新鲜 → 侵蚀(安全线内)"
-assert pick_treasure([tk_key0, tk_hp, tk_er], led(erosion=45)) == 1, \
-    "无钥匙+侵蚀45+新鲜HP → 仍 HP（侵蚀能省则省）"
-assert pick_treasure([tk_key0, tk_hp, tk_er], led(erosion=45, hp_lost_pct=30)) == 2, \
-    "无钥匙+侵蚀45+HP不新鲜 → 侵蚀越线但<100，回复房兜底"
-assert pick_treasure([tk_key0, tk_hp, tk_er], led(erosion=70, hp_lost_pct=30)) == 1, \
-    "无钥匙+侵蚀70+HP不新鲜 → 侵蚀=暴毙，只能血线赌战斗"
-assert pick_treasure([tk_key0, tk_hp, tk_er], led(erosion=70)) == 1, \
-    "无钥匙+侵蚀70+新鲜HP → HP（绝不主动越安防线）"
+# 无钥匙优先侵蚀，即使跨 100 档也避免卖血。
+tk_key0 = dict(tk_key, interactable=False)
+for erosion in (0, 45, 70, 95, 160, 220):
+    assert pick_treasure([tk_key0, tk_hp, tk_er], led(keys=0, erosion=erosion)) == 2
+assert pick_treasure([tk_key0, tk_hp], led(keys=0)) == 1
 # 只剩钥匙可选（HP/侵蚀全灰的假想异常态）→ 用钥匙
 opts_only_key = [{"kind": "key", "key_cost": 1, "interactable": True},
                  {"kind": "hp", "hp_cost": 40, "interactable": False},
@@ -178,10 +170,4 @@ except ValueError:
 assert ticket_decision(led(floor=21, target_floor=30)) == "continue"
 assert ticket_decision(led(floor=30, target_floor=30)) == "settle"
 
-# ---- 侵蚀动力学 ----
-assert erosion_step({}) == 5
-assert erosion_step({"safe": 5}) == 0, "5 蓝 Combo 归零"
-assert erosion_step({"safe": 5}, second_blue=True) == -5, "双蓝源进房倒扣"
-assert erosion_step({"risk": 5}) == 10, "紫 Combo 反向"
-
-print("✅ 深渊规划器全部单测通过")
+print("深渊规划器全部单测通过")

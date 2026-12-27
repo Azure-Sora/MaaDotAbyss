@@ -12,7 +12,7 @@ doc 12 识读层的桥后端实现，实测（2026-08-30）取代模板匹配+�
 """
 import re
 
-from .abyss_plan import Candidate
+from .abyss_plan import Candidate, Route
 
 ROOM_TYPES = {
     "battle": "battle", "battleminiboss": "elite", "battleboss": "boss",
@@ -42,16 +42,27 @@ def _find_text(node: dict, name_contains: str) -> str | None:
 def _front_of(tree: dict) -> dict | None:
     """Stage/Front（地图楼层容器）。UIGroup 下名为 Front 的节点。"""
     for c0 in tree.get("canvases", []):
+        if c0["name"] != "MapCanvas":
+            continue
         for x in _walk(c0):
             if x["name"] == "Front" and x.get("children"):
                 return x
     return None
 
 
+def _hidden_treasure(room: dict) -> bool:
+    """远层普通宝箱也有 Hide。隐藏宝箱同时保留两层遮罩，路砖存在但尚不可通行。"""
+    for anim in room.get("children", ()):
+        if anim["name"] == "Anim" and anim.get("active", True):
+            active = {c["name"] for c in anim.get("children", ()) if c.get("active")}
+            return {"Hide", "HideOpenEffect"} <= active
+    return False
+
+
 def read_map(tree: dict) -> dict:
     """/ui 的 MapCanvas JSON → {"rooms":[...], "roads":[...]}。
 
-    room: {type, name_type, title, power, screen, enterable, btn_path}
+    room: {type, name_type, title, power, screen, enterable, hidden, btn_path}
     """
     rooms, roads = [], []
     front = _front_of(tree)
@@ -66,21 +77,97 @@ def read_map(tree: dict) -> dict:
                     btn = x["button"]
                     break
             title = _find_text(c, "StageTitle")
+            kind = (ROOM_TYPES.get(m.group(1).lower())
+                    or STAGE_TITLE.get((title or "").strip(), "unknown"))
+            enterable = bool(btn and btn.get("interactable"))
             rooms.append({
-                "type": ROOM_TYPES.get(m.group(1).lower())
-                        or STAGE_TITLE.get((title or "").strip(), "unknown"),
+                "type": kind,
                 "name_type": m.group(1),
+                "pos": c.get("pos"), "size": c.get("size"),
                 "title": title,
                 "power": _find_text(c, "TextPower"),
                 "screen": c.get("screen"),
-                "enterable": bool(btn and btn.get("interactable")),
+                "enterable": enterable,
+                "hidden": kind == "treasure" and not enterable and _hidden_treasure(c),
                 "btn_path": btn.get("path") if btn else None,
             })
             continue
         mr = _ROAD_RE.match(c["name"])
         if mr:
-            roads.append({"elem": mr.group(1), "screen": c.get("screen")})
+            roads.append({"elem": mr.group(1), "screen": c.get("screen"), "pos": c.get("pos")})
     return {"rooms": rooms, "roads": roads}
+
+
+def _linked_indices(room, data) -> tuple[int, ...]:
+    """仅识别实测的直路和斜路。使用地图局部坐标，不受镜头、贴边裁剪影响。
+
+    层距 360，列距 534。直路是同列两块，斜路是三块（起点偏移 168、
+    中点 267、终点 366）。房宽可能覆盖多列，不能简单按中心距离猜连通。
+    """
+    if not room.get("pos") or not room.get("size"):
+        return ()
+    x, y = room["pos"]
+    paths = [r["pos"] for r in data["roads"] if r.get("pos")]
+
+    def has(px, dy):
+        return any(abs(rx - px) <= 8 and abs(ry - y + dy) <= 2 for rx, ry in paths)
+
+    exits = []
+    for lane in range(-1068, 1069, 534):
+        if abs(lane - x) > room["size"][0] / 2:
+            continue
+        for direction in (0, -1, 1):
+            if direction == 0:
+                linked = has(lane, 111) and has(lane, 201)
+            else:
+                # 三列宽房间从最外列向外分叉时，整条斜路会向外平移 17。
+                # 三块路砖必须共用同一偏移，避免把相邻的残缺道路拼成出口。
+                outer = room["size"][0] == 1500 and (lane - x) * direction == 534
+                linked = any(
+                    all(has(lane + direction * (dx + shift), dy)
+                        for dx, dy in ((168, 90), (267, 150), (366, 210)))
+                    for shift in ((0, 17) if outer else (0,))
+                )
+            if linked:
+                dest = lane + 534 * direction
+                for i, other in enumerate(data["rooms"]):
+                    if other.get("hidden") or not other.get("pos") or not other.get("size"):
+                        continue
+                    ox, oy = other["pos"]
+                    if abs(oy - y + 360) <= 2 and abs(dest - ox) < other["size"][0] / 2:
+                        exits.append(i)
+    return tuple(dict.fromkeys(exits))
+
+
+def _routes_from(room, data, memo) -> tuple[Route, ...]:
+    """只沿着 Y 减少一层的连线递归，合流处复用结果，末端不足一段时保留已知道路。"""
+    routes = {}
+    for i in _linked_indices(room, data):
+        child = data["rooms"][i]
+        if i not in memo:
+            memo[i] = () if child["type"] == "boss" else _routes_from(child, data, memo)
+        for tail in memo[i] or ((),):
+            routes[(child["type"], *tail)] = None
+    return tuple(routes)
+
+
+def shop_routes(tree: dict) -> tuple[Route, ...]:
+    """商店弹窗期间按钮已锁。角色所在房和第一段路已移入 Back，其余道路仍在 Front。"""
+    canvas = next((c for c in tree.get("canvases", []) if c["name"] == "MapCanvas"), None)
+    if not canvas or not _front_of(tree):
+        return ()
+    chara = next((n.get("pos") for n in _walk(canvas) if n["name"] == "MapChara"), None)
+    back = next((n for n in _walk(canvas) if n["name"] == "Back"), None)
+    if not chara or not back:
+        return ()
+    children = back.get("children", [])
+    shops = [n for n in children if n["name"].endswith("_Shop(Clone)") and n.get("pos")
+             and abs(chara[0] - n["pos"][0]) < 10 and abs(chara[1] - n["pos"][1]) <= 60]
+    if len(shops) != 1:
+        return ()
+    data = read_map(tree)
+    data["roads"].extend(n for n in children if _ROAD_RE.match(n["name"]))
+    return _routes_from(shops[0], data, {})
 
 
 def _walk_path(n, base=""):
@@ -93,7 +180,10 @@ def _walk_path(n, base=""):
 
 def read_hud(device) -> dict:
     """UICanvas HUD → {floor, erosion, keys, coins}（对账用，零 OCR）。"""
-    tree = device.ui_tree(max_nodes=12000)
+    return hud_from_tree(device.ui_tree(canvas="UICanvas", max_nodes=12000))
+
+
+def hud_from_tree(tree: dict) -> dict:
     uic = next((c for c in tree.get("canvases", []) if c["name"] == "UICanvas"), None)
     if uic is None:
         raise RuntimeError("UICanvas 不存在（当前不在深渊 run 内？）")
@@ -121,7 +211,7 @@ def read_candidates(device, current_floor: int | None = None, log=print) -> list
     """
     tree = device.ui_tree(canvas="MapCanvas", max_nodes=30000)
     data = read_map(tree)
-    cands = []
+    cands, memo = [], {}
     for r in data["rooms"]:
         if not r["enterable"] or not r["screen"]:
             continue
@@ -136,8 +226,10 @@ def read_candidates(device, current_floor: int | None = None, log=print) -> list
             visible, cx, cy = True, (vx0 + vx1) // 2, (vy0 + vy1) // 2
         else:
             visible, cx, cy = False, (x0 + x1) // 2, (y0 + y1) // 2
-        cands.append(Candidate(r["type"], cx, cy, current_floor or -1, visible,
-                               r.get("btn_path")))
+        routes = _routes_from(r, data, memo) if r["type"] != "boss" else ()
+        exits = tuple(dict.fromkeys(path[0] for path in routes))
+        cands.append(Candidate(r["type"], cx, cy, current_floor if current_floor is not None else -1,
+                               visible, r.get("btn_path"), exits, routes))
     order = sorted(range(len(cands)),
                    key=lambda i: (not cands[i].visible, i))
     cands[:] = [cands[i] for i in order]

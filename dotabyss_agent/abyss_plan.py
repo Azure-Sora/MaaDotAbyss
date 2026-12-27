@@ -3,21 +3,27 @@
 三权分立中的"大脑"：持整局账本做全部战略决策（选房/选 buff/回复房三选一/
 事件拍板/续行票决策）。模型只当眼睛，剧本只当手脚。
 
-机制速查（实测口径，见 doc 12 §2）：
-- 侵蚀：进房 +5；5 蓝码(セーフ) Combo −5；另有单个同效果蓝码再 −5（齐备进房净负）；
-  紫(リスク)码对称反向。账面 erosion 以 HUD 实测为准，这里只做余量预估。
-- buff 四色：impact=黄 / rush=红 / safe=蓝 / risk=紫；冲突对 黄红、蓝紫（同持互减计数）。
-- 结算：帰還する=打到底=全额；暴毙（HP 归零/侵蚀 100）血本无归 → 一切从保守。
+刷新版每 100 侵蚀追加一次负面效果，HUD 为准。优先保血、攒币买金袋。
 """
 import re
+import unicodedata
 from dataclasses import dataclass, field
+from itertools import combinations
 
 # 四色（游戏内组名：インパクト/ラッシュ/セーフ/リスク）
 COLORS = ("impact", "rush", "safe", "risk")
 
-# 房间基准价值（精英/装备为主 → 精英最高；宝箱=垃圾垫底；商店 V1 跳过）
-ROOM_WEIGHTS = {"elite": 10.0, "event": 6.0, "battle": 4.0, "treasure": 1.0,
-                "shop": 0.0, "boss": 8.0, "heal": 0.0}  # heal 动态计算
+FINAL_FLOOR = 30
+GOLD_BAG_PRICE = 300
+MIN_BAG_PRICE = 30
+# 宝箱在 _value 中有钥匙时给 9 分。没钥匙时实测要扣 80% 血或加 90 侵蚀，
+# 同等路线下优先可退出或低代价的事件。是否绕开精英仍是整段路线的第一优先级。
+ROOM_WEIGHTS = {"elite": 0, "event": 1, "battle": 6, "treasure": 0,
+                "shop": 2, "boss": 12, "heal": 5}
+
+
+# 按楼层依次记录的房型。相同房型的房间先按各自的道路展开，不能跨列串路。
+Route = tuple[str, ...]
 
 
 @dataclass
@@ -28,7 +34,9 @@ class Candidate:
     y: int
     floor: int
     visible: bool = True   # 屏内可见；False=视口外（桥可按路径直点，模板兜底不可）
-    btn_path: str | None = None   # 桥直读：房间 Button 路径（enter_room 首选）
+    btn_path: str | None = None
+    exits: tuple[str, ...] = ()  # 沿可见道路推断的下一层房型，未知留空
+    routes: tuple[Route, ...] = ()  # 从本房出去的各条路线，不含本房，最远到下一位 Boss
 
 
 @dataclass
@@ -38,67 +46,147 @@ class AbyssLedger:
     erosion: int
     keys: int                 # 宝箱钥匙（局内通货，HUD 实测回填）——开宝箱/少量事件选项专用，
     coins: int                # 与 boss 层续关的継続券是两种东西（用户指认 2026-09-03）
-    buffs: dict = field(default_factory=dict)   # color -> count
-    quota: dict = field(default_factory=dict)   # color -> 目标数量
-    carry_cap: int = 31        # 总携带上限：基础 31，随科技树提升（GUI 可设）
-    target_floor: int = 30
+    buffs: dict = field(default_factory=dict)   # 各色总等级，升级也计入 Combo
+    quota: dict = field(default_factory=dict)   # color -> 总等级目标
+    carry_cap: int = 10        # 难度 1，持码浮层实测值优先
+    target_floor: int = FINAL_FLOOR
     hp_lost_pct: int = 0        # 自上次战斗累计事件扣血（百分比点数）
-    hp_budget_pct: int = 30     # 两场战斗之间允许的累计扣血
-    erosion_safe: int = 80      # 侵蚀安全线（到线回复房价值飙升）
-    grant_ack_pending: bool = False  # 弹窗拿码后待获得页消费（防重复计数，非规划态）
-    held_extra: int = 0         # 续局恢复时未定位到色的持码余量（总数真值-分色实读；
-                                # 虚拟列表末行 1-4 个不可知）——只进 total_codes 的
-                                # 满仓判定，不参与分色缺口；分色真值回填后清零
+    grant_ack_pending: str | None = None  # 等待确认的代码名称，避免重复计数
+    levels: dict[str, int] = field(default_factory=dict)  # 同名代码共用一格
+    slots: int | None = None  # 游戏中 N/M 的 N，不等于总等级
+    fallen: int = 0            # 最近战斗仍倒下的角色，跨层保留，休憩或支援复活后更新
 
     def total_codes(self) -> int:
-        return sum(self.buffs.values()) + self.held_extra
+        if self.slots is not None:
+            return self.slots
+        return sum(self.buffs.values()) - sum(lv - 1 for lv in self.levels.values())
+
+    def optional_slots(self) -> int:
+        """本段按每层自然增加 5 侵蚀估算。预计强制拿码时留一格，升级不占格。"""
+        free = self.carry_cap - self.total_codes()
+        steps = min(10 - self.floor % 10, max(0, self.target_floor - self.floor))
+        reserve = self.erosion % 100 + 5 * steps >= 100
+        return max(0, free - int(reserve))
+
+    def grant(self, name: str, color: str, current: int = 0) -> None:
+        """确认获得或升级一次。未读到名称的直发奖励也占格，下一次 N/M 再校准。"""
+        known = self.levels.get(name, 0)
+        old = max(current, known)
+        if old >= 3:
+            return
+        slots = self.total_codes()
+        if self.slots is None and not known and current:
+            slots += 1  # 从升级卡接手，之前未能读取 N/M
+        self.slots = slots + int(old == 0)
+        if name:
+            self.levels[name] = old + 1
+        self.buffs[color] = self.buffs.get(color, 0) + (old + 1 - known)
+
+    def combo(self, color: str) -> int:
+        """顶栏奖励条扣去冲突色总等级，持码目标仍按各色等级独立计算。"""
+        opposite = {"safe": "risk", "risk": "safe", "impact": "rush", "rush": "impact"}
+        return max(0, self.buffs.get(color, 0) - self.buffs.get(opposite[color], 0))
 
     def deficit(self, color: str) -> int:
         return self.quota.get(color, 0) - self.buffs.get(color, 0)
 
-    def hp_budget_left(self) -> int:
-        return max(0, self.hp_budget_pct - self.hp_lost_pct)
+
+def _value(kind: str, coins: int, keys: int, hurt: bool) -> int:
+    if kind == "shop" and coins >= GOLD_BAG_PRICE:
+        return 10
+    if kind == "treasure" and keys > 0:
+        return 9
+    if kind == "heal" and hurt:
+        return 8
+    return ROOM_WEIGHTS.get(kind, -1)
 
 
-# ---- 侵蚀动力学（预估用） ---------------------------------------------------
-
-def erosion_step(buff_counts: dict, second_blue: bool = False) -> int:
-    """预估进一层的侵蚀增量（可为负）。账面值永远以 HUD 为准。"""
-    r = 5
-    if buff_counts.get("safe", 0) >= 5:
-        r -= 5                      # 5 蓝 Combo
-    if second_blue:
-        r -= 5                      # 另一同效果蓝码（勘探确认具体码后启用）
-    if buff_counts.get("risk", 0) >= 5:
-        r += 5                      # 紫 Combo
-    return r
+def room_value(c: Candidate, led: AbyssLedger) -> int:
+    return _value(c.type, led.coins, led.keys, bool(led.hp_lost_pct or led.fallen))
 
 
-# ---- 选房 -------------------------------------------------------------------
+def _complete(route: Route, floor: int) -> bool:
+    return bool(route and route[-1] == "boss" and len(route) == 10 - floor % 10
+                and "unknown" not in route)
 
-def room_value(c: Candidate, led: AbyssLedger) -> float:
-    v = ROOM_WEIGHTS.get(c.type, 1.0)
-    if c.type == "heal":
-        # 动态价值：安全线以上飙升；projected 超硬顶则近乎必选
-        projected = led.erosion + erosion_step(led.buffs)
-        if led.erosion >= led.erosion_safe:
-            v = 20.0
-        elif projected >= 100 - 10:
-            v = 50.0
+
+def _route_rank(route: Route, led: AbyssLedger, floor: int) -> tuple:
+    """先比较整段必经的精英数。普通战斗作为基准，按路线消耗钥匙和金袋预算。"""
+    keys, coins, hurt = led.keys, led.coins, bool(led.hp_lost_pct or led.fallen)
+    score = 0
+    last_shop, gold = None, False
+    fought = False
+    for i, kind in enumerate(route, floor + 1):
+        if kind == "boss":
+            break  # 每条完整路径的终点相同
+        score += _value(kind, coins, keys, hurt) - ROOM_WEIGHTS["battle"]
+        if kind == "treasure" and keys:
+            keys -= 1
+        elif kind == "shop":
+            # 战斗后可能攒到小袋的钱。绝不把预期收入加入金袋预算或实购余额。
+            if coins >= MIN_BAG_PRICE or fought:
+                last_shop, gold = i, coins >= GOLD_BAG_PRICE
+            if coins >= GOLD_BAG_PRICE:
+                coins -= GOLD_BAG_PRICE
+            fought = False
+        elif kind in ("battle", "elite", "heal"):
+            hurt = False
+            fought = fought or kind == "battle"
+
+    if last_shop and floor < led.target_floor <= floor + 10:
+        # 最后一段只奖一次购物机会。同等风险下更靠近归还层的店能花掉更多战利金。
+        # 相对普通战斗，普通末店值 6~9 分，金袋末店值 10~13 分。
+        # 每多绕一个事件损失 5 分，不能为了花零钱连绕两个事件。
+        score += (6 if gold else 10) + max(0, 4 - (led.target_floor - last_shop))
+    return -route.count("elite"), score, -route.count("event")
+
+
+def plan_route(candidates: list[Candidate], led: AbyssLedger) -> tuple[Candidate, Route]:
+    """每次进房前用最新 HUD 重算。看不到 Boss 时只用已知出口，不把断路当捷径。"""
+    if not candidates:
+        raise ValueError("没有候选房间")
+
+    def rank(c):
+        routes = [(c.type, *tail) for tail in c.routes or ((),)]
+        complete = [r for r in routes if _complete(r, led.floor)]
+        if complete:
+            ranked = ((_route_rank(r, led, led.floor), r) for r in complete)
+            value, route = max(ranked, key=lambda pair: pair[0])
         else:
-            v = 2.0
-    elif c.type == "event" and led.erosion >= led.erosion_safe - 20:
-        # 高侵蚀时事件房降权：事件强制选一项，常含侵蚀/扣血代价（41F 事故：
-        # 侵蚀 60 仍进事件房连吃 +20）。此区间战斗/回复优先，事件让位。
-        v = min(v, 2.0)
-    return v
+            exits = c.exits or tuple(r[1] for r in routes if len(r) > 1)
+            forced = bool(exits) and all(kind == "elite" for kind in exits)
+            route = (c.type, "elite") if forced else (c.type,)
+            points = room_value(c, led)
+            near_end = 1 < led.target_floor - led.floor <= 4
+            can_shop = led.coins >= (MIN_BAG_PRICE if near_end else GOLD_BAG_PRICE)
+            if c.type == "shop" and can_shop and near_end:
+                points += 10
+            elif ("shop" in exits and can_shop) or ("treasure" in exits and led.keys):
+                points += 1
+            value = (-route.count("elite"), points - ROOM_WEIGHTS["battle"], -route.count("event"))
+        # 倒下的角色会带到下一场。同样能避开精英时，先到回复房复活。
+        revive = bool(led.fallen and c.type == "heal")
+        return (value[0], revive, *value[1:], room_value(c, led), c.visible, -c.y), c, route
+
+    _, room, route = max(map(rank, candidates), key=lambda result: result[0])
+    return room, route
 
 
 def pick_room(candidates: list[Candidate], led: AbyssLedger) -> Candidate:
-    """候选贪心：价值最大者平手取先出现。候选来自箭头/光圈识别。"""
-    if not candidates:
-        raise ValueError("没有候选房间")
-    return max(candidates, key=lambda c: (room_value(c, led), -c.y))
+    return plan_route(candidates, led)[0]
+
+
+def spend_down(led: AbyssLedger, floor: int, routes: tuple[Route, ...]) -> bool:
+    """以正在购物的层为起点。最后一段的安全路线没有下一家店时，取消 300 币预留。"""
+    remaining = led.target_floor - floor
+    if not 0 < remaining < 10:
+        return False
+    complete = [r for r in routes if _complete(r, floor)]
+    if complete:
+        best = max(complete, key=lambda r: _route_rank(r, led, floor))
+        return "shop" not in best
+    # 地图不全不能断定早期店就是最后一家。临近归还才启用短视野兜底。
+    return remaining <= 3 and not any("shop" in r for r in routes)
 
 
 # ---- buff 弹窗（N 选 1） -----------------------------------------------------
@@ -107,42 +195,120 @@ def pick_code(options: list[dict], led: AbyssLedger, rerolls_left: int) -> tuple
     """返回 ("take", 选项下标) | ("reroll", None) | ("skip", None)。
 
     options: [{"color": impact/rush/safe/risk, "power": 战力增量数字}]
-    规则：配额缺口最大的色优先 → 同色内战力增量最高；全不合适→有余量先
-    リロール；配额全满不拿（受け取らない），不追求溢出。
+    优先填总等级缺口，同缺口优先升级，再看战力。满仓只接受同名升级。
     冲突对（黄红/蓝紫）同持只互减各自 combo 计数、不禁止同拿——配额为准
     （刷对应色技能点本就需要冲突对同拿，2026-09-09 用户指正，旧版误拦）。
     """
-    if led.total_codes() >= led.carry_cap:
-        return ("skip", None)
+    full = not led.optional_slots()
     scored = []
     for i, opt in enumerate(options):
         c = opt["color"]
-        if led.deficit(c) <= 0:
+        level = max(led.levels.get(opt.get("name"), 0), opt.get("level", 0))
+        if level >= 3 or (full and not level):
             continue
-        scored.append((led.deficit(c), int(opt.get("power", 0)), i))
+        # 配额控制新增代码，已有目标色升到三级不额外占格。
+        if led.deficit(c) <= 0 and not (level and led.quota.get(c, 0)):
+            continue
+        scored.append((max(0, led.deficit(c)), bool(level), int(opt.get("power", 0)), i))
     if scored:
         scored.sort(reverse=True)
-        return ("take", scored[0][2])
-    if rerolls_left > 0 and any(led.deficit(c) > 0 for c in COLORS):
+        return ("take", scored[0][-1])
+    if not full and rerolls_left > 0 and any(led.deficit(c) > 0 for c in COLORS):
         return ("reroll", None)  # 配额未满足而选项都不合适——重摇有机会摇出需要的色
     return ("skip", None)
 
 
-# ---- 回复房三选一 -------------------------------------------------------------
+def pick_shop_code(offers: list[dict], led: AbyssLedger) -> dict | None:
+    """金袋优先后，仅用超出下一只金袋预算的余额补目标色。"""
+    choices = []
+    for offer in offers:
+        if not offer.get("code") or offer.get("sold") or not offer.get("color"):
+            continue
+        if not 0 < offer["price"] <= led.coins - GOLD_BAG_PRICE:
+            continue
+        deficit = led.deficit(offer["color"])
+        level = led.levels.get(offer["name"], 0)
+        if deficit <= 0 or level >= 3 or (not level and not led.optional_slots()):
+            continue
+        choices.append(offer)
+    return min(choices, key=lambda o: (-led.deficit(o["color"]),
+                                       o["name"] not in led.levels, o["price"]), default=None)
+
+
+def pick_last_purchase(offers: list[dict], led: AbyssLedger, *, floor: int | None = None) -> dict | None:
+    """最后一家店，先买能负担的最高档装备袋，再从其余货品中拼出最少的余款。"""
+    available = [o for o in offers if not o.get("sold") and o.get("buyable", True)
+                 and 0 < o["price"] <= led.coins]
+    bags = [o for o in available if o.get("bag") or o.get("gold_bag")]
+    if bags:
+        return max(bags, key=lambda o: o["price"])
+
+    # 只剩道具和已定色的代码。花费相同时，优先补目标色，再选常规道具。
+    goods = [o for o in available if o.get("item") or (
+        o.get("code") and o.get("color") and led.levels.get(o["name"], 0) < 3)]
+    free = led.optional_slots()
+    # 只剩归还层 Boss 时，钥匙已无开箱机会，不让它挤掉能带走的道具和可用代码。
+    before_return = (led.floor if floor is None else floor) + 1 == led.target_floor
+
+    def spare_key(offer):
+        return before_return and offer.get("item") and offer["name"].endswith(("鍵", "钥匙", "鑰匙"))
+
+    best, choice = (0, 0, 0, 0), None
+    for count in range(1, len(goods) + 1):
+        for bundle in combinations(goods, count):
+            cost = sum(o["price"] for o in bundle)
+            codes = [o for o in bundle if o.get("code")]
+            if cost > led.coins or sum(o["name"] not in led.levels for o in codes) > free:
+                continue
+            usable = cost - sum(o["price"] for o in bundle if spare_key(o))
+            rank = (usable, cost, sum(led.deficit(o["color"]) > 0 for o in codes), -len(codes))
+            if rank > best:
+                best = rank
+                choice = next((o for o in bundle if not spare_key(o)), bundle[0])
+    return choice
+
+
+# ---- 侵蚀与回复房 -------------------------------------------------------------
+
+def _debuff_rank(desc: str) -> tuple:
+    """先保生存。只损失输出的选项优于未知效果，最后才考虑会多挨伤害的选项。"""
+    text = unicodedata.normalize("NFKC", _RICH_TAG.sub("", desc or ""))
+    text = re.sub(r"\s+", "", text).upper()
+    side = re.search(r"我方|己方|味方|自軍|自陣|自パーティ|仲間|敌|敵|エネミー", text)
+    enemy = bool(side and side[0] in ("敌", "敵", "エネミー"))
+    # 「暴击抗性」不是暴击增益，「无视防御」也不是防御增益。先分离这些复合词。
+    effects = re.sub(r"(?:无视|無視)防[御禦]|防[御禦]力?(?:穿透|貫通|贯通|無視)", "穿透", text)
+    effects, defense = re.subn(
+        r"防[御禦]|护甲|護甲|生命|HP|体力|(?:暴[击擊]|会心|クリティカル)?(?:抗性|耐性|抵抗)|"
+        r"护盾|護盾|屏障|バリア|シールド|被ダメージ|受けるダメージ|被伤|受伤|"
+        r"(?:承受|受到)[^，。、]{0,8}[伤傷]害|[被受](?:暴[击擊]|会心|クリティカル)|"
+        r"减伤|減傷|减免|減免|ダメージ(?:軽減|カット)|回避|格挡|格擋", "", effects)
+    healing = re.search(r"回復|回复|恢复|治疗|治療|吸血|再生", effects)
+    offense = re.search(r"攻[撃击擊]|攻速|暴[击擊]|会心|クリティカル|与ダメージ|造成|增伤|增傷|"
+                        r"命中|穿透|貫通|贯通", effects)
+    if not defense and re.search(r"伤害|傷害|ダメージ", effects):
+        offense = True
+    pct = max((float(x) for x in re.findall(r"(\d+(?:\.\d+)?)%", text)), default=100)
+    if side:
+        if (enemy and offense) or (not enemy and defense):
+            return 3, pct, not enemy
+        if not enemy and healing:
+            return 2, pct, False
+        if (enemy and (defense or healing)) or (not enemy and offense):
+            return 0, enemy, pct
+    return 1, pct, False
+
+
+def pick_debuff(options: list[dict]) -> int:
+    """侵蚀强制三选一。战力为零的强化敌方卡也要按实际效果比较。"""
+    return min(range(len(options)), key=lambda i: _debuff_rank(options[i].get("desc")))
+
 
 def pick_heal(led: AbyssLedger) -> str:
-    """浄化(侵蚀-30) / 休憩(HP+30%) / 変換(换码)。默认浄化——侵蚀只涨不跌。"""
-    if led.hp_lost_pct >= 50:
-        return "rest"      # 战斗基本回满血，走到这一步说明事件连续扣血且没打战斗
-    return "purify"
+    return "rest" if led.fallen or led.hp_lost_pct else "purify"
 
 
-# ---- 事件拍板 ----------------------------------------------------------------
-
-# 效果文案解析不出侵蚀数字时的保守估计（宝箱浸食+40 同档；41F 事故教训：
-# 「浸食率20上昇」行被读取层漏掉 → 侵蚀代价被当 0，高侵蚀时照选直接爆线）。
 UNKNOWN_EROSION_COST = 40
-
 _RICH_TAG = re.compile(r"<[^>]+>")
 _HALF_FULL = {"％": "%"}   # 实测 'HP20％回復'（全角）与 'HP40%減少'（半角）并存
 
@@ -155,25 +321,46 @@ def parse_event_desc(desc: str) -> dict:
     如「浸食率がMAXまで上昇」），调用方必须按 UNKNOWN_EROSION_COST 保守处理，
     绝不可当 0。
     """
-    d = _RICH_TAG.sub("", desc)
+    d = _RICH_TAG.sub("", desc).replace("侵蝕", "浸食").replace("侵食", "浸食").replace("侵蚀", "浸食")
     for k, v in _HALF_FULL.items():
         d = d.replace(k, v)
-    m = re.search(r"浸食率\s*(\d+)\s*上昇", d)
-    ec = int(m.group(1)) if m else 0
-    m = re.search(r"浸食率\s*(\d+)\s*減少", d)
-    eg = int(m.group(1)) if m else 0
-    m = re.search(r"HP\s*(\d+)\s*%?\s*減少", d)
-    hp = int(m.group(1)) if m else 0
-    m = re.search(r"HP\s*(\d+)\s*%?\s*回復", d)
-    hp_gain = int(m.group(1)) if m else 0
-    m = re.search(r"(\d+)\s*個消費", d)
-    coin = int(m.group(1)) if m else 0
+    def amount(*patterns):
+        for pattern in patterns:
+            m = re.search(pattern, d, re.I)
+            if m:
+                return int(m[1])
+        return 0
+
+    erosion = r"浸食率?\s*(?:が|を)?\s*"
+    health = r"(?:HP|生命值?|血量|体力)\s*(?:が|を)?\s*"
+    number = r"\s*(\d+)\s*%?\s*"
+    up = r"(?:上昇|增加|上升|提升|\+|＋)"
+    down = r"(?:減少|减少|降低|下降|消耗|扣除|损失|失去|[-−－])"
+    heal = r"(?:回復|恢复|回复)"
+    ec = amount(erosion + number + up, erosion + up + number)
+    eg = amount(erosion + number + down, erosion + down + number)
+    hp = amount(health + number + down, health + down + number, down + number + health)
+    hp_gain = amount(health + number + heal, health + heal + number, heal + number + health)
+    coin = amount(r"コイン\s*(\d+)\s*個?消費", r"消耗\s*(\d+)\s*(?:个)?(?:深渊)?(?:硬币|金币)")
+    coin_gain = amount(r"コイン\s*(\d+)\s*個?獲得", r"获得\s*(\d+)\s*(?:个)?(?:深渊)?(?:硬币|金币)")
+    chance = re.search(r"成功(?:確率|概率|几率|機率|率)\s*[:：]?\s*(\d{1,3})\s*%", d)
+    # 实测「カオスコード付与」会直接塞入随机负面码，没有侵蚀三选一的机会。
+    compact = re.sub(r"\s+", "", unicodedata.normalize("NFKC", d))
+    chaos = bool(re.search(r"カオスコードを?(?:\d+個)?(?:付与|獲得)|"
+                           r"(?:获得|獲得|赋予|賦予|附加)(?:[一\d]+[个個张張])?混沌代[码碼]|"
+                           r"混沌代[码碼](?:付与|赋予|获得|\+1)", compact))
     return {
+        "chaos_code": chaos,
+        "success_pct": int(chance[1]) if chance and int(chance[1]) <= 100 else None,
+        "coin_gain": coin_gain,
+        "key_gain": amount(r"ナゾの鍵\s*(\d+)\s*個獲得", r"获得\s*(\d+)\s*(?:个|把)?(?:神秘)?钥匙"),
+        "key_cost": amount(r"ナゾの鍵\s*(\d+)\s*個消費", r"消耗\s*(\d+)\s*(?:个|把)?(?:神秘)?钥匙"),
         "hp_cost": hp, "hp_gain": hp_gain,
         "erosion_cost": ec, "erosion_gain": eg, "coin_cost": coin,
         # 'アビスコイン30獲得' 含「コ」但不含「コード」——不可用 'コ' in d 判拿码
-        "code_gain": "コード" in d and "獲得" in d,
-        "item_gain": "アイテム獲得" in d,
+        "code_gain": not chaos and (("コード" in d and "獲得" in d) or ("代码" in d and "获得" in d)),
+        "item_gain": "アイテム獲得" in d or "获得道具" in d,
+        "special_battle": "特殊なバトル開始" in d or "特殊战斗" in d,
         "erosion_unknown": ("浸食" in d) and not ec and not eg,
     }
 
@@ -186,105 +373,59 @@ def effective_erosion_cost(o: dict) -> int:
     return max(0, c)
 
 
-def event_score(o: dict, led: AbyssLedger) -> float:
-    """事件选项打分（pick_event 内部用；锁定了 HP/侵蚀硬约束后也可单独比较选项）。"""
-    s = 0.0
-    if o.get("code_gain") and any(led.deficit(c) > 0 for c in COLORS):
-        s += 100.0
+def _can_use_event_key(led: AbyssLedger, routes: tuple[Route, ...]) -> bool:
+    """事件房的后续路径不含本层。只在能看到归还层时下调无处开箱的钥匙收益。"""
+    floor = led.floor + 1
+    if not (0 < led.target_floor - floor < 10 and routes and all(_complete(r, floor) for r in routes)):
+        return True
+    fewest = min(r.count("elite") for r in routes)
+    return any("treasure" in r and r.count("elite") == fewest for r in routes)
+
+
+def event_score(o: dict, led: AbyssLedger, *, routes: tuple[Route, ...] = ()) -> float:
+    """同等血量代价下比较收益。侵蚀跨档会多选一次负面效果，但不会终止探索。"""
+    cost = effective_erosion_cost(o)
+    gain = min(led.erosion, o.get("erosion_gain", 0))
+    crosses = (led.erosion % 100 + cost - gain) // 100
+    score = -0.5 * cost - 15 * max(0, crosses) + 0.5 * gain
+    if o.get("erosion_unknown"):
+        score -= 50
+    if o.get("special_battle"):
+        score -= 25
+    if o.get("success_pct") is not None:
+        # 轮盘只标成功率，失败会强塞混沌代码。可免费离开时不把这种选项当无代价。
+        score -= 100 - o["success_pct"]
+    if o.get("code_gain") and any(
+            led.deficit(c) > 0 for c in COLORS):
+        score += 45
     if o.get("item_gain"):
-        s += 40.0
-    if o.get("hp_gain"):
-        s += 0.5 * o["hp_gain"]
-    if o.get("erosion_gain"):
-        s += 30.0 + o["erosion_gain"]
-    s -= 2.0 * effective_erosion_cost(o)
-    s -= 0.5 * o.get("coin_cost", 0)
-    return s
+        score += 40
+    score += o.get("hp_gain", 0)
+    if o.get("key_gain") and not led.keys and _can_use_event_key(led, routes):
+        score += 35 * o["key_gain"]
+    score += o.get("coin_gain", 0) - o.get("coin_cost", 0)
+    return score
 
 
-def pick_event(options: list[dict], led: AbyssLedger) -> int:
-    """事件必须选一项（X 不可跳过）。返回选项下标。
-
-    options: [{"hp_cost": 扣血%, "erosion_cost": 侵蚀+, "erosion_gain": 侵蚀-,
-               "hp_gain": 回血%, "code_gain": bool, "item_gain": bool,
-               "coin_cost": int, "erosion_unknown": bool}]
-    三级过滤（2026-09-03 收紧——41F 侵蚀 60 时连选两个 +侵蚀事件直接爆线）：
-    - HP 代价 ≤ 战斗间剩余预算（战斗后清零——战斗基本回满，唯一死法是事件连扣归零）；
-    - 侵蚀投影 < 100 硬顶（暴毙线，无可协商）；
-    - 侵蚀安全线：有侵蚀代价的选项，投影 ≥ erosion_safe（默认 80）即不可行——
-      安全线以上只留给「到线回复房价值飙升」的被动兜底，绝不主动吃侵蚀贴线。
-    另：erosion_unknown（效果文案读不懂，如「浸食率がMAXまで上昇」）直接排除——
-    41F 教训：读不懂的卡连收益描述都可能是错的，不做低侵蚀赌博；least-bad 兜底。
-    通过过滤后按 event_score 打分；
-    全不可行时 least-bad：先保 HP 再看侵蚀（事件强制选择，必须有产出）。
-    """
-    def projected_erosion(o: dict) -> int:
-        return led.erosion - o.get("erosion_gain", 0) + effective_erosion_cost(o)
-
-    def cost(o: dict) -> int:
-        return effective_erosion_cost(o)
-
-    feasible = [i for i, o in enumerate(options)
-                if o.get("hp_cost", 0) <= led.hp_budget_left()
-                and projected_erosion(o) < 100
-                and not (cost(o) > 0 and projected_erosion(o) >= led.erosion_safe)
-                and not o.get("erosion_unknown")]
-    if feasible:
-        return max(feasible, key=lambda i: event_score(options[i], led))
-    # 全不可行（逼近死局）：先保 HP 再看侵蚀
-    return min(range(len(options)),
-               key=lambda i: (options[i].get("hp_cost", 0),
-                              cost(options[i])))
+def event_order(options: list[dict], led: AbyssLedger, *, routes: tuple[Route, ...] = ()) -> list[int]:
+    """先保血。同等扣血时，宁可进特殊战斗，也不要被直接塞入混沌代码。"""
+    return sorted(range(len(options)), key=lambda i: (
+        options[i].get("hp_cost", 0), bool(options[i].get("chaos_code")),
+        -event_score(options[i], led, routes=routes)))
 
 
-# ---- 宝箱三选一 ---------------------------------------------------------------
+def pick_event(options: list[dict], led: AbyssLedger, *, routes: tuple[Route, ...] = ()) -> int:
+    return event_order(options, led, routes=routes)[0]
+
 
 def pick_treasure(options: list[dict], led: AbyssLedger) -> int:
-    """宝箱开箱方式三选一（消耗钥匙-1 / HP-40% / 浸食+40）——必答题。
-    2026-09-03 实测改约：X 离开=弹窗关而房不完成，Front 层候选全锁且弹窗不重弹
-    （候选 0 卡死），唯一出路是选卡+確定。
+    """可选性以弹窗为准，优先用钥匙，其次侵蚀，最后扣血。"""
+    priority = {"key": 0, "erosion": 1, "hp": 2}
+    return min((i for i, o in enumerate(options)
+                if o.get("interactable") and o.get("kind") in priority),
+               key=lambda i: priority[options[i]["kind"]])
 
-    options: [{"kind": "key"|"hp"|"erosion", "key_cost"/"hp_cost"/"erosion_cost":
-               int, "interactable": bool}]，返回选项下标。
-    奖励是垃圾（选房权重垫底），本决策纯止损——挑伤最轻的出门方式：
-    1. 钥匙：局内宝箱钥匙（HUD 实测回填），开宝箱/少量事件选项专用，结算即废；
-       与 boss 层续关的継続券是两种东西（用户指认 2026-09-03）——有就优先烧，
-       HP/侵蚀零代价，白嫖局内通货；
-    2. HP 且战后缓冲够（hp_lost_pct+cost ≤ 60，进下一战 ≥40% 血）——战斗回满，
-       HP 是可再生成本，永久性代价（侵蚀）能省则省；
-    3. 侵蚀投影 < 安全线（与事件同规则：绝不主动吃侵蚀贴线）；
-    4. 侵蚀投影 < 100（越线但未暴毙——到线回复房价值飙升，有兜底）；
-    5. HP 兜底（血线赌战斗）；6. 硬着头皮选第一个可选卡。
-    """
-    feas = [i for i, o in enumerate(options) if o.get("interactable")]
-    if not feas:
-        raise ValueError("宝箱没有可选卡")
-
-    def cost(o: dict, kind: str) -> int:
-        return int(o.get(f"{kind}_cost", 0) or 0)
-
-    def by_kind(kind: str) -> list[int]:
-        return [i for i in feas if options[i].get("kind") == kind]
-
-    key_ok = by_kind("key")
-    if key_ok:
-        return key_ok[0]
-    for i in by_kind("hp"):
-        if led.hp_lost_pct + cost(options[i], "hp") <= 60:
-            return i
-    for i in by_kind("erosion"):
-        if led.erosion + cost(options[i], "erosion") < led.erosion_safe:
-            return i
-    for i in by_kind("erosion"):
-        if led.erosion + cost(options[i], "erosion") < 100:
-            return i
-    if by_kind("hp"):
-        return by_kind("hp")[0]
-    return feas[0]
-
-
-# ---- Boss 后票决策 ------------------------------------------------------------
 
 def ticket_decision(led: AbyssLedger) -> str:
     """"continue"（续行，倍率默认 1 倍）| "settle"（帰還する 结算）。"""
-    return "continue" if led.floor < led.target_floor else "settle"
+    return "continue" if led.floor < min(FINAL_FLOOR, led.target_floor) else "settle"

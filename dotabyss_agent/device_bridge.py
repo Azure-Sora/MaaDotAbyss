@@ -113,10 +113,10 @@ class BridgeDevice:
                     raise BridgeError("截图 PNG 解码失败")
                 return img
             except BridgeError as e:
-                if "纹理为空" not in str(e):
+                if "纹理为空" not in str(e) and "截图进行中" not in str(e):
                     raise
                 last = e
-                time.sleep(1.0)
+                time.sleep(0.25 if "截图进行中" in str(e) else 1.0)
         raise last or BridgeError("截图失败")
 
     def ui_tree(self, canvas: str | None = None, max_nodes: int = 4000) -> dict:

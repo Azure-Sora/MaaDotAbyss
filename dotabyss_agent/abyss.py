@@ -1,48 +1,21 @@
-"""深渊自动刷装备控制器（docs/research/12）。
+"""两版深渊共用的执行器。入口决定版本，地图标题负责交叉核对。
 
-三权分立：识读=桥 UI 直读（abyss_ui，首选）/锚点模板（MAA 兜底）+ LLM 兜底；
-规划=abyss_plan 纯函数（已单测）；执行=device（桥 click/click_ui/click_by_path）。
-
-实机已验证（2026-08-30，doc 13 §2.7）：
-- 场景链 Nether(地图) → ExplorationBattle(战斗，自动跑) → ExplorarionNetherResult(结算)
-- 结算流：深渊代码三选一弹窗（精英/Boss 掉落）→ 探索報酬页「確認して次へ」（非 Button，
-  点文本会穿透到底下按钮，统一点屏幕左上角 (0,0) 整页跳过）→ Button_Next → 回 Nether
-- HUD（层数/侵蚀/钥匙/金币）全在 UICanvas 文本节点，对账零 OCR
-- 拿码后结算页明写颜色系统（"リスクコード系統の…"）——颜色注册表的自证来源
-
-2026-09 版新增：編成出撃/ボス層続行后、ゲットキー倍率弹窗之前多一个 スキップ確認
-（Popup_Confirm_NetherSkip，三选项 行わない/スキップ/レアスキップ）——固定 行わない
-（跳过会把倍率锁 1 倍、少拿 10 层收益，_skip_confirm_decline）。
-入场流チケット使用之后还有 編成確認（Popup_Confirm_NetherParty，深淵内では編成の
-変更ができません）——固定 挑む（_party_confirm_challenge，仅入场流、续行流无此步）。
-
-2026-09-02 新增：代码弹窗退场核验（_close_out_popup）——弹窗确认后偶发关闭动画
-冻结成僵尸（不可见+確認/キャンセル/左上角全关不掉+全屏卡片锁输入，唯一解法重启
-游戏），点完必须等它真消失，射线补点仍不退就报错停机；左上角跳过前留生成窗复查。
-
-2026-09-03 新增：浮层先点自带关闭按钮再左上角（_overlay_close_btn）——拿码获得
-弹窗 Popup_FullScreen_AbyssCodeReceived 的关按钮不在 (0,0) 射线上，左上角跳过两连
-未命中静默返回，结算流空转 120s 超时；LLM 兜底点它自带关成功后，报酬页还要 次へ
-才回图，单一动作兜底验证不过把进展白扔——兜底改多轮接力（有进展继续、没进展止损）。
-
-2026-09-03 新增：代码主图标模板定色（_match_code_color）——同色系主图标完全相同
-（图鉴四系实測），图鉴每系取一纯净竖条做模板，多尺度匹配即定色，LLM 只兜底匹配
-不中的；「获得代码」页=一切入码路径的统一关口（_ack_received_page，弹窗拿码经
-grant_ack_pending 去重，其余来源在此补计）；结算评价屏 CodeArea 各色代码数对账
-（reconcile_code_counts）兜底回填一切漏计；run_to_floor 支持 settle_mode=takeover
-（到层不帰還，停在续行界面等人工接管）。
+旧版从起点或检查点出发，刷新版选难度 1。两版共用转场检测、战斗和
+奖励交互，决策及持码账本分别由各自的规划器维护。
 """
 import json
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from .abyss_plan import (AbyssLedger, Candidate, event_score,
-                         pick_code, pick_room, ticket_decision)
-from .abyss_ui import _walk_path
+from .abyss_battle import BattleError, BattleStrategy, StrategySource, play_battle
+from .abyss_modes import AbyssMode, Ledger
+from .abyss_plan import Candidate, FINAL_FLOOR, GOLD_BAG_PRICE, Route, pick_debuff
+from .abyss_ui import VIEW_H, VIEW_W, _walk_path, hud_from_tree, shop_routes
 from .config import TASKS_DIR
 from .flow import match_anchor
 
@@ -119,10 +92,90 @@ def reveal_clipped_candidates(device) -> None:
 # ---- 房间解决（实机联调项，先立框架） ---------------------------------------
 
 
+class AbyssStop(RuntimeError):
+    """等待超时或资源核验失败，禁止继续点击或交给模型重试。"""
+
+
+def _ready_tree(device, predicate, label, timeout=25.0, quiet=0.3):
+    """等目标状态连续稳定且转场消失。只读轮询，不靠固定延迟猜加载时间。"""
+    deadline = time.monotonic() + timeout
+    since = last = None
+    while time.monotonic() < deadline:
+        tree = device.ui_tree(max_nodes=30000)
+        busy = any(sum(on for _, on in _walk_active(c)) > 5
+                   for c in tree.get("canvases", []) if c["name"] == "Transition")
+        loading = any(on and n["name"] == "Loading(Clone)"
+                      for c in tree.get("canvases", []) if c["name"] == "Front"
+                      for n, on in _walk_active(c))
+        key = None if busy or loading else predicate(tree)
+        now = time.monotonic()
+        if not key or key != last:
+            since = now
+            last = key
+        if key and now - since >= quiet:
+            return tree
+        time.sleep(0.2)
+    raise AbyssStop(f"等待{label}超时，停止点击")
+
+
+def _button(tree, suffix):
+    for n, on in _walk_active_tree(tree):
+        b = n.get("button")
+        if on and b and b.get("interactable") and b["path"].endswith(suffix):
+            return b["path"]
+    return None
+
+
+def _map_mode(tree):
+    """同为 Nether 场景，只读全局页头。旧版覆盖层可能暂时隐藏页头。"""
+    if tree.get("scene") != "Nether":
+        return None
+    for c in tree.get("canvases", []):
+        if c["name"] != "Front":
+            continue
+        for n, path in _walk_path(c):
+            if not path.endswith("/HeaderRoot/SubHeader/Default/TextTitle"):
+                continue
+            title = (n.get("text") or "").strip()
+            if "禁踏" in title:
+                return AbyssMode.REFRESH
+            if title in ("深渊", "深淵"):
+                return AbyssMode.CLASSIC
+    return None
+
+
+def _check_map_mode(tree, mode, required=False):
+    actual = _map_mode(tree)
+    if actual and actual is not mode:
+        raise AbyssStop(f"当前进度属于{actual.label}，请从对应入口继续。未进行操作")
+    if required and not actual:
+        raise AbyssStop("无法识别当前地图的深渊版本，请先回到可见地图")
+
+
+def _map_ready(tree, mode=None):
+    if tree.get("scene") != "Nether":
+        return None
+    try:
+        hud = hud_from_tree(tree)
+    except (RuntimeError, ValueError):
+        return None
+    mode = mode or _map_mode(tree) or AbyssMode.REFRESH
+    if (not isinstance(hud.get("floor"), int) or not 0 <= hud["floor"] <= mode.max_floor
+            or any(not 0 <= hud.get(k, -1) < 999999 for k in ("keys", "coins", "erosion"))):
+        return None
+    return hud
+
+
+def _unlocked(tree):
+    return any(on and n.get("button", {}).get("interactable")
+               and "/Front/MapFloor_" in n["button"]["path"]
+               for n, on in _walk_active_tree(tree))
+
+
 def enter_room(device, room: Candidate, log=print) -> None:
     """进房：屏内房间（含贴边半露房，点击点已裁到可见区）用射线式真实点击
     （部分房间入口只挂指针事件管线，onClick.Invoke 是空操作——实测 2026-08-30）；
-    全屏外房间只能按路径 Invoke。点完 3s 内场景/覆盖层必须有反应，否则换法重试一次。"""
+    全屏外房间只能按路径 Invoke。等候选锁定后再判定房间状态。"""
     m = re.search(r"MapFloor_\w+?\(Clone\)", room.btn_path or "")
     room_token = m.group(0) if m else None
     attempts = []
@@ -138,49 +191,47 @@ def enter_room(device, room: Candidate, log=print) -> None:
             if kind == "ray":
                 p = device.click_ui(a, b)
                 if "PullOut" in p or "Retreat" in p:
-                    raise RuntimeError(f"射线命中撤退按钮 {p}——立即停止")
+                    raise AbyssStop(f"射线命中撤退按钮 {p}——立即停止")
                 if room_token and room_token not in p:
-                    # 点中的是别的层（贴边房被边缘 HUD 按钮挡住射线等）：
-                    # 本房多半没收到点击，先记一笔，后续无反应时日志可对上
-                    log(f"  [enter] ray 命中 {p}（非本房 {room_token}）")
+                    raise AbyssStop(f"射线命中非目标房间 {p}，暂停检查")
             elif kind == "path":
                 device.click_by_path(a)
             else:
                 device.click(a, b)
+        except AbyssStop:
+            raise
         except Exception as e:
             last_err = f"{kind}: {e}"
             continue
+        # 移动镜头期间候选先锁定，之后才挂弹窗或切到战斗。锁定后绝不补点。
         time.sleep(PACING)
-        device.wait_settled(device.screenshot())
-        time.sleep(1.5)
-        scene = _scene(device)
-        if scene != "Nether":
+        _ready_tree(device, lambda t: (
+            t.get("scene") != "Nether" or _overlay_popup_open(t) or not _unlocked(t)),
+            "进房响应", timeout=35, quiet=0.2)
+        if room.type in ("battle", "elite", "boss"):
             return
-        tree = device.ui_tree(max_nodes=30000)
-        if any(n.get("text") in ("確認", "確定") for n in _walk_all(tree)):
-            return
-        if _overlay_popup_open(tree):
-            return   # 商店/宝箱等覆盖层已开（场景名不切，2026-09-01 实战误判"无反应"）
-        last_err = f"{kind} 点击无反应（场景仍 Nether）"
-        log(f"  [enter] {last_err}，换下一种方式")
+        _ready_tree(device, _overlay_popup_open, "房间弹窗")
+        return
     raise RuntimeError(f"进房失败：{room.type} @ ({room.x},{room.y})——{last_err}")
 
 
-def resolve_room(device, room: Candidate, led: AbyssLedger, brain, log=print) -> None:
-    """按类型解决房间并更新账本。战斗类=等自动战斗+结算流（含代码弹窗）。
+def resolve_room(device, room: Candidate, led: Ledger, brain, log=print, *,
+                 battle_strategy: StrategySource = BattleStrategy.AUTO) -> None:
+    """按类型解决房间并更新账本。战斗类执行选定策略与结算流（含代码弹窗）。
     层数统一在这里 +1（进房即推进；事件内置的战斗不再多加）。"""
     if room.type in ("battle", "elite", "boss"):
-        led.hp_lost_pct = 0                    # 战斗回满，HP 预算清零
-        resolve_battle(device, led, brain, log=log)
+        refresh = AbyssMode.for_ledger(led) is AbyssMode.REFRESH
+        resolve_battle(device, led, brain, log=log, battle_strategy=battle_strategy,
+                       reserve_for_shield=refresh and room.type == "boss",
+                       allow_revive=refresh and room.type == "battle")
     elif room.type == "heal":
         _resolve_heal(device, led, log=log)
     elif room.type == "event":
-        _resolve_event(device, led, brain, log)
+        _resolve_event(device, led, brain, log, battle_strategy=battle_strategy, routes=room.routes)
     elif room.type == "treasure":
         _open_treasure(device, led, brain, log)
     elif room.type == "shop":
-        _resolve_shop(device, led, brain, log)
-    time.sleep(PACING)
+        _resolve_shop(device, led, brain, log, routes=room.routes)
     led.floor += 1
 
 
@@ -208,53 +259,65 @@ def _scene(device) -> str:
 
 def _code_popup_present(tree) -> bool:
     """深渊代码三选一弹窗是否在场（elite/boss 常规掉落 + 战斗房稀有掉落同构）。"""
-    return any(n["name"].startswith("Popup_AbyssCodeSelect") for n in _walk_all(tree))
+    return any(on and n["name"].startswith("Popup_AbyssCodeSelect")
+               for n, on in _walk_active_tree(tree))
 
 
-def resolve_battle(device, led: AbyssLedger, brain, log=print, timeout: float = 300.0) -> None:
-    """进房后的战斗全流程（房间已由 enter_room 点入）：战斗自动跑 → 等结果
-    → 代码弹窗/报酬页循环 → 回 Nether 地图。"""
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        if _scene(device) == "ExplorarionNetherResult":
-            break
-        time.sleep(3.0)
-    else:
-        raise RuntimeError("战斗超时未出结果（场景一直不是 Result）")
-    log(f"  战斗结束（{time.time() - t0:.0f}s），进入结算流")
-    from .macros import wait_transition_done
-    # 场景名在转场中段就切：此刻上一场转场可能还在播，立刻点击会打断 CommonLoad
-    # 卡 LOADING（2026-09-01 实战复现），先等播完再开始点。
-    if not wait_transition_done(device):
-        raise RuntimeError("战斗结束转场疑似卡死（LOADING 不退）——停止点击等待人工")
-    t0 = time.time()
-    # 掉落弹窗挂出晚于场景切换（2026-09-01 实战：Button_Next 抢跑把弹窗拖到地图上
-    # 才出现），进循环前先给一拍挂出时间
-    time.sleep(1.5)
-    while time.time() - t0 < 120:
-        tree = device.ui_tree(max_nodes=30000)
-        if _gate_present(tree):
-            log("  检测到续行界面（Boss 层），交由主循环处理")
+def resolve_battle(device, led: Ledger, brain, log=print, timeout: float = 300.0, *,
+                   battle_strategy: StrategySource = BattleStrategy.AUTO,
+                   reserve_for_shield: bool = False, allow_revive: bool = False) -> None:
+    """每场单独同步 AUTO，技能控制在战斗场景结束时退出，之后沿用结算流程。"""
+    def update_fallen(count):
+        led.fallen = count
+
+    refresh = AbyssMode.for_ledger(led) is AbyssMode.REFRESH
+    started = time.monotonic()
+    try:
+        casts = play_battle(device, battle_strategy, log=log, timeout=timeout,
+                            reserve_for_shield=reserve_for_shield, allow_revive=allow_revive,
+                            on_fallen=update_fallen if refresh else None)
+    except BattleError as exc:
+        raise AbyssStop(str(exc)) from exc
+    detail = f"，崩坏连打 {casts} 次" if casts else ""
+    if refresh and led.fallen:
+        detail += f"，倒下 {led.fallen} 人"
+    log(f"  战斗结束（{time.monotonic() - started:.1f}s{detail}），进入结算流")
+    led.hp_lost_pct = 0
+    for _ in range(24):
+        tree = _ready_tree(device, _result_state, "战斗结算", timeout=45, quiet=0.55)
+        if _settled_floor(tree):
             return
-        if _code_popup_present(tree):
-            _handle_code_popup(device, led, brain, log=log)   # 须先于 Nether 判断：
-            time.sleep(1.5)                                   # 场景名先切、弹窗后挂出
-            continue
-        if tree.get("scene") == "Nether":
-            # 抢跑/时序错位会让弹窗与拿码浮层拖到回图后才出现（此时场景已是 Nether）：
-            # 有遗留就主动推掉，全干净才返回——只查不推会在此死循环到超时（实战 2026-09-01）
-            if _code_popup_present(tree) or _overlay_present(tree):
-                time.sleep(1.5)
-                tree = device.ui_tree(max_nodes=30000)
-                if _code_popup_present(tree) or _overlay_present(tree):
-                    _result_step(device, led, brain, log=log, tree=tree)
-                    time.sleep(1.5)
-                continue
+        if _loss_prompt(tree):
+            return
+        if _gate_present(tree) or (tree.get("scene") == "Nether"
+                                   and not _code_popup_present(tree) and not _overlay_present(tree)):
             log("  回到地图")
             return
         _result_step(device, led, brain, log=log, tree=tree)
-        time.sleep(1.5)
-    raise RuntimeError("结算流超时未回地图")
+        time.sleep(PACING)
+    raise AbyssStop("结算流超时未回地图")
+
+
+def _result_state(tree):
+    if _settled_floor(tree):
+        return "settled"
+    if _code_popup_present(tree):
+        return "code"
+    if _overlay_present(tree):
+        return "overlay"
+    if _gate_present(tree):
+        return "gate"
+    if tree.get("scene") == "Nether":
+        return _map_ready(tree)
+    if tree.get("scene") == "ExplorarionNetherResult" and not _overlay_popup_open(tree):
+        return _next_button(tree)
+
+
+def _next_button(tree):
+    for suffix in ("/Button_Next", "/Button_ToExploration", "/Button_ToNextQuest"):
+        path = _button(tree, suffix)
+        if path:
+            return path
 
 
 # 僵尸弹窗（2026-09-02 实测定性）：代码弹窗偶发带着冻结的开场动画出生——
@@ -264,7 +327,7 @@ def resolve_battle(device, led: AbyssLedger, brain, log=print, timeout: float = 
 # 动画进行中时下一个弹窗抢生（拿码后连掉两码时必现）。
 ZOMBIE_POPUP_MSG = (
     "深渊代码弹窗变僵尸（开场动画冻结：不可见且確認/キャンセル均无法关闭，"
-    "输入已被锁死）——请重启游戏后从检查点继续"
+    "输入已被锁死）——请重启游戏后从地图继续"
 )
 
 
@@ -272,33 +335,47 @@ def _code_popup_on_screen(device) -> bool:
     return _code_popup_present(device.ui_tree(max_nodes=30000))
 
 
-def _wait_popup_gone(device, timeout: float) -> bool:
-    """轮询等代码弹窗从树上消失（只读不点，转场期间也安全）。"""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        time.sleep(0.8)
-        if not _code_popup_on_screen(device):
+def _card_names(popup):
+    return tuple(n["text"] for area, on in _walk_active(popup) if on and area["name"] == "AbyssCodeName"
+                 for n, visible in _walk_active(area)
+                 if visible and n["name"] in ("Text_Hap", "Text") and n.get("text"))
+
+
+def _wait_popup_gone(device, timeout: float, previous) -> bool:
+    """确认上一组卡已退场。连发代码时下一组可能沿用相同的弹窗路径。"""
+    names = _card_names(previous)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        time.sleep(0.25)
+        tree = device.ui_tree(max_nodes=30000)
+        if _inventory_popup(tree) and any(on and "入れ替える対象" in (n.get("text") or "")
+                                          for n, on in _walk_active_tree(tree)):
+            raise AbyssStop("持码已满，游戏要求替换代码，请先在游戏内选择要替换的代码")
+        if not _code_popup_present(tree):
+            return True
+        current = _code_options(tree)
+        if current and len(names) == 3 and tuple(o["name"] for o in current[0]) != names:
             return True
     return False
 
 
 def _settle_after_popup(device) -> None:
-    """弹窗退场后先等转场播完，再给一拍：拿码确认页/下一个弹窗要 1-2s 后才挂出，
-    这段时间里的任何点击都可能打断动画链（卡 LOADING / 僵尸弹窗的诱因）。"""
-    from .macros import wait_transition_done
-    wait_transition_done(device)
-    time.sleep(1.0)
+    """下一张卡或确认页可能延迟挂出，等待目标状态稳定。"""
+    _ready_tree(device, _result_state, "代码弹窗退场", quiet=0.6)
 
 
 def _ray_click_popup_btn(device, popup, suffix: str, log=print) -> bool:
     """射线真实点击弹窗内指定按钮（onClick.Invoke 不走交互事件层，个别状态只认射线）。"""
-    def walk(n):
-        yield n
-        for c in n.get("children", []):
-            yield from walk(c)
-    for n in walk(popup):
+    tree = device.ui_tree(max_nodes=30000)
+    popups = [n for n, on in _walk_active_tree(tree)
+              if on and n["name"].startswith("Popup_") and n["name"].endswith("(Clone)")]
+    # 补点前复查最上层和卡名，防止误点新发的三选一、替换列表或战败保全确认。
+    if (not popups or popups[-1]["name"] != popup["name"] or _loss_prompt(tree)
+            or _card_names(popups[-1]) != _card_names(popup) or not _code_options(tree)):
+        return False
+    for n, on in _walk_active(popups[-1]):
         b = n.get("button")
-        if b and b["path"].endswith(suffix) and n.get("screen"):
+        if on and b and b.get("interactable") and b["path"].endswith(suffix) and n.get("screen"):
             cx = (n["screen"][0] + n["screen"][2]) // 2
             cy = (n["screen"][1] + n["screen"][3]) // 2
             try:
@@ -310,36 +387,24 @@ def _ray_click_popup_btn(device, popup, suffix: str, log=print) -> bool:
     return False
 
 
-def _wait_code_popup_window(device, timeout: float = 6.0, poll: float = 0.8,
-                            log=print) -> bool:
-    """结算按钮按下前的代码弹窗挂出窗口。弹窗挂出晚于 Button_Next 亮起（结算动画
-    还在播），不等就点 = 100% 抢跑（2026-09-02 实战）：结算页被推走、弹窗拖到回图
-    后才挂到地图上——地图上处理弹窗时序脆弱，正是僵尸弹窗的温床。只轻量读
-    Front 画布（弹窗固定挂 Front/PopupService）。True=弹窗已挂出，交回调用方处理。"""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if _code_popup_present(device.ui_tree(canvas="Front", max_nodes=5000)):
-            return True
-        time.sleep(poll)
-    return False
-
-
 def _close_out_popup(device, popup, log=print) -> None:
     """確認/キャンセル点完后的退场核验：弹窗必须真从树上消失。
     不退先射线补点 確定（Invoke 不走交互事件层，个别状态只认射线），再不退试
     キャンセル；两条路都关不掉 = 僵尸弹窗（2026-09-02 实测定性，见
     ZOMBIE_POPUP_MSG）——输入已被全屏卡片锁死，继续任何点击都无效甚至更乱，
     立刻抛错止损等人工重启。"""
-    if _wait_popup_gone(device, 6.0):
+    if _wait_popup_gone(device, 6.0, popup):
         _settle_after_popup(device)
         return
     log("  確定后弹窗未退场，射线补点 確定")
     _ray_click_popup_btn(device, popup, "ButtonSet/Button_Confirm", log=log)
-    if _wait_popup_gone(device, 5.0):
+    if _wait_popup_gone(device, 5.0, popup):
         _settle_after_popup(device)
         return
+    if any(on and n["name"] == "Text_Hap" for n, on in _walk_active(popup)):
+        raise AbyssStop("侵蚀选择未关闭，请人工检查")
     _ray_click_popup_btn(device, popup, "ButtonSet/Button_Cancel", log=log)
-    if _wait_popup_gone(device, 4.0):
+    if _wait_popup_gone(device, 4.0, popup):
         _settle_after_popup(device)
         return
     raise RuntimeError(ZOMBIE_POPUP_MSG)
@@ -347,9 +412,9 @@ def _close_out_popup(device, popup, log=print) -> None:
 
 def _overlay_popup_open(tree) -> bool:
     """PopupService 下是否有弹窗本体（商店/宝箱等覆盖层开着时场景名仍是 Nether）。"""
-    for n in _walk_all(tree):
+    for n, on in _walk_active_tree(tree):
         b = n.get("button")
-        if b and "PopupService" in b.get("path", "") and "Popup_" in b.get("path", ""):
+        if on and b and "PopupService" in b.get("path", "") and "Popup_" in b.get("path", ""):
             return True
     return False
 
@@ -361,18 +426,21 @@ def _overlay_close_btn(tree) -> str | None:
     点它成功）。只认路径带 Popup 的：底下结算页的同名按钮 Invoke 会穿透（§14.4），
     全树裸找不安全。"""
     key = None
-    for n in _walk_all(tree):
+    # 上层奖励可叠在事件或商店上，不能关闭底层弹窗。
+    nodes = [n for n, on in _walk_active_tree(tree) if on]
+    for n in reversed(nodes):
         b = n.get("button")
         if b and "/Popup_" in b.get("path", ""):
             key = b["path"].split("/Popup_")[1].split("/")[0]
             break
     if key:
         shim = _load_shims().get(key)
-        if shim:
+        if shim and "Close" in shim and _button(tree, shim):
             return shim
-    for n in _walk_all(tree):
+    for n in reversed(nodes):
         b = n.get("button")
         if b and b.get("interactable") and "close" in n["name"].lower() \
+                and (not key or f"/Popup_{key}/" in b.get("path", "")) \
                 and ("Popup" in b.get("path", "") or "FullScreen" in n["name"]):
             return b["path"]
     return None
@@ -440,21 +508,35 @@ def _skip_overlay_by_corner(device, log=print) -> bool:
     return False
 
 
-def _ack_received_page(device, led: AbyssLedger, brain, log=print, tree: dict | None = None) -> None:
-    """「アビスコードを獲得しました」获得页=所有入码路径的统一关口（2026-09-03）：
-    弹窗拿码已在 _handle_code_popup 计数（grant_ack_pending 标记本页只是其退场确认，
-    消费标记不重复计数）；其余来源（直得/奖励/首通等，正是账本漏计的盲区）在此认领——
-    主图标模板定色入账，不中再 LLM 视觉，仍认不出就记日志放弃（宁可漏计不瞎计，
-    结算屏 CodeArea 对账会兜底回填）。非获得页零开销返回。"""
+def _ack_received_page(device, led: Ledger, brain, log=print, tree: dict | None = None) -> None:
+    """获得页优先读系統文字。同一张卡只入账一次，直发奖励在此认领。"""
     tree = tree or device.ui_tree(max_nodes=30000)
-    texts = [n.get("text") or "" for n in _walk_all(tree)]
-    if not any("アビスコードを獲得" in t for t in texts):
+    popup = next((n for n, on in _walk_active_tree(tree)
+                  if on and n["name"].startswith("Popup_FullScreen_AbyssCodeReceived")), None)
+    if not popup:
         return
-    if getattr(led, "grant_ack_pending", False):
-        led.grant_ack_pending = False
-        log("  拿码确认页（弹窗拿码退场确认，已计）")
+    active = [n for n, on in _walk_active(popup) if on]
+    labels = {x["name"]: x["text"] for n in active if n["name"] == "AbyssCodeName"
+              for x, on in _walk_active(n)
+              if on and x["name"] in ("Text", "Text_Hap") and x.get("text")}
+    name = labels.get("Text_Hap") or labels.get("Text", "")
+    color = next((c for label, c in _CODE_SKILL_COLORS.items()
+                  if any(label + "コード系統" in (x.get("text") or "") for x in active)), None)
+    pending = led.grant_ack_pending
+    led.grant_ack_pending = None
+    if pending and (not name or name == pending):
+        log("  拿码确认页（选择时已计入）")
         return
-    color = None
+    if "Text_Hap" in labels:
+        desc = next((x["text"] for n in active if n["name"] == "TextArea"
+                     for x, on in _walk_active(n) if on and x["name"] == "Text" and x.get("text")), "")
+        log(f"  [混沌代码] 直接获得 {name} {desc}".rstrip())
+    if color:
+        if name:
+            CODE_COLORS[name] = color
+        led.grant(name, color)
+        log(f"  获得代码入账: {name} {color}（系統）")
+        return
     frame = device.screenshot()
     h, w = frame.shape[:2]
     m = _match_code_color(frame, (int(w * 0.2), int(h * 0.08), int(w * 0.8), int(h * 0.85)))
@@ -476,19 +558,16 @@ def _ack_received_page(device, led: AbyssLedger, brain, log=print, tree: dict | 
         except Exception as e:
             log(f"  获得页视觉定色失败: {e.__class__.__name__}")
     if color:
-        led.buffs[color] = led.buffs.get(color, 0) + 1
+        led.grant(name, color)
     else:
-        log("  获得代码页定色失败——暂不入账，待结算屏代码数对账回填")
+        led.grant(name, "unknown")
+        log("  获得代码页定色失败，先计入总数")
 
 
-def _result_step(device, led: AbyssLedger, brain, log=print, tree: dict | None = None) -> bool:
+def _result_step(device, led: Ledger, brain, log=print, tree: dict | None = None) -> bool:
     """结算流的单步：代码弹窗 > 无按钮浮层 > 结算按钮 > 射线兜底。返回是否有动作。
     每个点击后等转场播完再返回——点太快打断 CommonLoad 会卡 LOADING（2026-09-01）。"""
     tree = tree or device.ui_tree(max_nodes=30000)
-    def walk(n):
-        yield n
-        for c in n.get("children", []):
-            yield from walk(c)
     # 1) 深渊代码三选一弹窗（elite/boss 常规 + 战斗房稀有掉落同构）
     if _code_popup_present(tree):
         _handle_code_popup(device, led, brain, log=log)
@@ -498,104 +577,139 @@ def _result_step(device, led: AbyssLedger, brain, log=print, tree: dict | None =
     #    下层页面而浮层卡死（2026-09-01 实战；此前 12000 截断时代 Button_Next 恰好
     #    不可见，歪打正着走左上角）
     if _overlay_present(tree):
-        _ack_received_page(device, led, brain, log=log, tree=tree)
         close = _overlay_close_btn(tree)
         if close:
-            # 关闭瞬间可能是下一个代码弹窗的挂出时刻（僵尸弹窗诱因），留生成窗复查
-            time.sleep(1.2)
-            if _code_popup_on_screen(device):
-                log("  关闭浮层前发现代码弹窗挂出，改为先处理弹窗")
+            fresh = _ready_tree(device, _result_state, "奖励浮层", quiet=0.45)
+            if _code_popup_present(fresh) or _overlay_close_btn(fresh) != close:
                 return False
+            _ack_received_page(device, led, brain, log=log, tree=fresh)
             device.click_by_path(close)
             log(f"  关闭浮层 → {close[-50:]}")
-            from .macros import wait_transition_done
-            if not wait_transition_done(device):
-                raise RuntimeError("浮层关闭转场疑似卡死（LOADING 不退）——停止点击等待人工")
             return True
         return _skip_overlay_by_corner(device, log=log)
-    # 3) 结算按钮（真实 Button）
-    for c0 in tree["canvases"]:
-        for n in walk(c0):
-            if "button" not in n:
-                continue
-            nm = n["name"]
-            if nm in ("Button_Next", "Button_ToExploration", "Button_ToNextQuest") \
-                    and n["button"].get("interactable"):
-                # 点前留弹窗挂出窗口：掉落弹窗挂出晚于按钮亮起，抢跑=回图后才弹
-                # （正确时序是 Result 内选码 → 继续 → 回图，2026-09-02 用户指认）
-                if _wait_code_popup_window(device, log=log):
-                    _handle_code_popup(device, led, brain, log=log)
-                    return True
-                device.click_by_path(n["button"]["path"])
-                log(f"  点击 {nm}")
-                from .macros import wait_transition_done
-                if not wait_transition_done(device):
-                    raise RuntimeError("结算转场疑似卡死（LOADING 不退）——停止点击等待人工")
-                return True
-    # 4) 射线兜底（无浮层无按钮的未知页面）
-    return _skip_overlay_by_corner(device, log=log)
+    # 3) Button_Next 在转场中已亮。Front/Loading(Clone) 直到发奖才消失。
+    path = _next_button(tree)
+    if path and _result_state(tree) == path:
+        fresh = _ready_tree(device, _result_state, "结算按钮")
+        if _result_state(fresh) != path:
+            return False
+        device.click_by_path(path)
+        log(f"  点击 {path.rsplit('/', 1)[-1]}")
+        _ready_tree(device, lambda t: t.get("scene") != tree.get("scene") or _result_state(t) != path,
+                    "结算后回图", timeout=45)
+        return True
+    return False
 
 
-def _handle_code_popup(device, led: AbyssLedger, brain, log=print) -> None:
-    """深渊代码三选一：读选项→（注册表/LLM）定色→规划器择取→选+确定。
-    卡片有入场滚动动画（名字/数值延迟出现，'+9999999' 是占位），读前先等出全。
-    名字在 AbyssCodeName/Text、描述在 TextArea/Text、战力在 PowerUP 下的 Value。"""
-    def walk(n):
-        yield n
-        for c in n.get("children", []):
-            yield from walk(c)
+def _code_level(node):
+    """卡片上的等级菱形。新码为 0，升级标签至少表示已持有一级。"""
+    active = [x for x, on in _walk_active(node) if on]
+    lv = next((x for x in active if x["name"] == "AbyssCodeLv"), None)
+    count = sum(1 for x, on in _walk_active(lv) if on and x["name"] == "On") if lv else 0
+    return max(count, int(any(x["name"] == "Label_LvUp" for x in active)))
 
+
+def _sync_slots(popup, led):
+    for n, path in _walk_path(popup):
+        if path.endswith("/Amount_AbyssCode/Text"):
+            m = re.fullmatch(r"(\d+)\s*/\s*(\d+)", (n.get("text") or "").strip())
+            if m and 0 <= int(m[1]) <= int(m[2]) and int(m[2]) > 0:
+                total, led.carry_cap = map(int, m.groups())
+                if AbyssMode.for_ledger(led) is AbyssMode.CLASSIC:
+                    led.held_extra = max(0, total - sum(led.buffs.values()))
+                else:
+                    led.slots = total
+                return
+
+
+def _code_options(tree):
+    """只读可见卡片。开场动画中的 +9999999、隐藏负面标题和半组卡片都不能用于选择。"""
+    popup = next((n for n, active in _walk_active_tree(tree)
+                  if active and n["name"].startswith("Popup_AbyssCodeSelect")), None)
+    if not popup:
+        return None
     options = []
-    popup = None
-    for _round in range(8):
-        tree = device.ui_tree(max_nodes=30000)
-        popup = next((n for n in _walk_all(tree)
-                      if n["name"].startswith("Popup_AbyssCodeSelect")), None)
-        if popup is None:
-            return   # 弹窗已消失
-        options = []
-        for n in walk(popup):
-            m = re.match(r"Code_(\d)$", n["name"])
-            if not m:
+    rerolls = 0
+    for n, active in _walk_active(popup):
+        if not active:
+            continue
+        if n["name"] == "Button_Reroll" and n.get("button", {}).get("interactable"):
+            rerolls = next((int(x["text"]) for x, on in _walk_active(n)
+                            if on and x["name"] == "Value" and (x.get("text") or "").isdigit()), 0)
+        m = re.fullmatch(r"Code_([123])", n["name"])
+        if not m:
+            continue
+        name = desc = power = ""
+        hap = False
+        for x, on in _walk_active(n):
+            if not on:
                 continue
-            name = desc = pw = None
-            for x, xp in _walk_path(n):
-                t = (x.get("text") or "").strip()
-                if not t:
-                    continue
-                if name is None and "/AbyssCodeName/Text" in xp:
-                    name = t
-                elif desc is None and "/TextArea/Text" in xp:
-                    desc = t
-                elif pw is None and "/PowerUP/" in xp and x["name"] == "Value":
-                    pw = t
-            options.append({"idx": int(m.group(1)), "name": name, "desc": desc, "power": pw,
-                            "screen": n.get("screen"),
-                            "color": CODE_COLORS.get(name) if name else None})
-        options.sort(key=lambda o: o["idx"])
-        if options and all(o["name"] and o["power"] and not o["power"].startswith("+")
-                           for o in options):
-            break
-        time.sleep(1.0)
-    if not options or popup is None:
-        log("  代码弹窗读取失败（选项/弹窗缺失）")
-        return
-    if brain is not None:
-        _classify_codes_vision(device, [o for o in options if o["color"] is None], brain, log=log)
-    # 点选前确认没有转场在播——CommonLoad 压着弹窗动画是僵尸弹窗的诱因之一
-    from .macros import wait_transition_done
-    wait_transition_done(device)
-    m = re.search(r"残り\s*(\d+)", json.dumps(
-        [(x.get("text") or "") for x in walk(popup)], ensure_ascii=False))
-    rerolls = int(m.group(1)) if m else 0
-    plan_opts = [{"color": o["color"] or "", "power": int((o["power"] or "0").replace(",", ""))}
-                 for o in options]
-    verb, idx = pick_code(plan_opts, led, rerolls)
+            if x["name"] == "AbyssCodeName":
+                for label, visible in _walk_active(x):
+                    if visible and label["name"] in ("Text", "Text_Hap"):
+                        name = (label.get("text") or "").strip()
+                        hap = label["name"] == "Text_Hap"
+                        if hap:
+                            break
+            if x["name"] == "TextArea":
+                desc = next((v["text"] for v, visible in _walk_active(x)
+                             if visible and v["name"] == "Text" and v.get("text")), "")
+            if x["name"] == "PowerUP":
+                power = next(((v["text"] or "").replace(",", "").strip()
+                              for v, visible in _walk_active(x)
+                              if visible and v["name"] == "Value" and v.get("text")), "")
+        if not name or (hap and not desc) or not re.fullmatch(r"-?\d+", power):
+            return None
+        options.append(dict(idx=int(m[1]), level=_code_level(n), name=name, debuff=hap,
+                            desc=desc, power=int(power), screen=n.get("screen"),
+                            icon=next((x.get("screen") for x, on in _walk_active(n)
+                                       if on and x["name"] == "Sprite_AbyssSkill2"), None),
+                            color=CODE_COLORS.get(name)))
+    if len(options) != 3 or len({o["debuff"] for o in options}) != 1:
+        return None
+    return sorted(options, key=lambda o: o["idx"]), rerolls
+
+
+def _handle_code_popup(device, led: Ledger, brain, log=print) -> None:
+    """侵蚀卡按效果强制选取，普通卡按颜色和等级选择。"""
+    tree = _ready_tree(device, _code_options, "三张代码及效果加载")
+    popup = next(n for n, on in _walk_active_tree(tree)
+                 if on and n["name"].startswith("Popup_AbyssCodeSelect"))
+    _sync_slots(popup, led)
+    options, rerolls = _code_options(tree)
+    mode = AbyssMode.for_ledger(led)
+    debuff = options[0]["debuff"]
+    if debuff and mode is AbyssMode.CLASSIC:
+        raise AbyssStop("旧版出现刷新版负面代码，暂停检查")
+    unknown = [o for o in options if not o["color"]]
+    if unknown:
+        if debuff:
+            # 颜色只影响账本。即使截图失败，仍能按描述选择负面效果。
+            try:
+                _classify_codes_vision(device, unknown, None, log=log)
+            except Exception as exc:
+                log(f"  负面代码定色失败（{type(exc).__name__}），按效果选取")
+        else:
+            _classify_codes_vision(device, unknown, brain, log=log)
+    if debuff:
+        verb, idx = "take", pick_debuff(options)
+        log("  [侵蚀] 优先保生存，候选 " + " / ".join(o["desc"] for o in options))
+        log(f"  [侵蚀] 选择 {options[idx]['name']}：{options[idx]['desc']}")
+    else:
+        verb, idx = mode.planner.pick_code(options, led, rerolls)
     log(f"  代码弹窗: {[(o['name'], o['color'], o['power']) for o in options]} → {verb}")
     if verb == "skip" and led.total_codes() >= led.carry_cap:
-        log(f"  （总携带已满 {led.total_codes()}/{led.carry_cap}——上限随科技树提升，GUI 可改）")
+        log(f"  持码 {led.total_codes()}/{led.carry_cap}，无可选升级")
+    elif verb == "skip" and mode is AbyssMode.REFRESH and not led.optional_slots():
+        log("  预计本段侵蚀将跨过整百，为强制负面代码留 1 格")
     if verb == "reroll":
         device.click_by_path(_popup_btn(popup, "Button_Reroll"))
+
+        def rerolled(t):
+            current = _code_options(t)
+            return current if current and current[1] < rerolls else None
+
+        _ready_tree(device, rerolled, "重摇完成")
         return
     if verb == "skip":
         device.click_by_path(_popup_btn(popup, "Button_Cancel"))   # 受け取らない
@@ -603,24 +717,43 @@ def _handle_code_popup(device, led: AbyssLedger, brain, log=print) -> None:
         return
     o = options[idx]
     device.click_by_path(_popup_btn(popup, f"Code_{o['idx']}/AbyssCode_{o['idx']}"))
-    time.sleep(0.8)
-    device.click_by_path(_popup_btn(popup, "Button_Confirm"))
+    confirm = _popup_btn(popup, "Button_Confirm")
+    _ready_tree(device, lambda t: _button(t, confirm), "代码确认")
+    device.click_by_path(confirm)
     color = o["color"] or "unknown"
-    led.buffs[color] = led.buffs.get(color, 0) + 1   # buffs 懒初始化：in 判断会漏掉首码
-    led.grant_ack_pending = True   # 拿码确认页即将挂出，届时只确认不重复计数
-    log(f"  拿码 {o['name']}（{color}，战力 {o['power']}）")
-    _close_out_popup(device, popup, log=log)   # 拿码不算数，弹窗退场才算数
+    _close_out_popup(device, popup, log=log)
+    led.grant(o["name"], color, o["level"])
+    led.grant_ack_pending = o["name"]
+    level = f" Lv.{led.levels[o['name']]}" if mode is AbyssMode.REFRESH else ""
+    log(f"  拿码 {o['name']}{level}（{color}，战力 {o['power']}）")
 
 
 def _popup_btn(popup, suffix: str) -> str:
-    def walk(n):
-        yield n
-        for c in n.get("children", []):
-            yield from walk(c)
-    for n in walk(popup):
-        if "button" in n and n["button"]["path"].endswith(suffix):
+    for n, active in _walk_active(popup):
+        if active and "button" in n and n["button"]["path"].endswith(suffix):
             return n["button"]["path"]
     raise RuntimeError(f"弹窗内未找到 {suffix}")
+
+
+def _icon_color(frame, rect):
+    """新版 Sprite_AbyssSkill2 主图标。只采左侧高饱和像素，避开右下角效果菱形。"""
+    x0, y0, x1, y1 = rect
+    if x0 < 0 or y0 < 0 or x1 > frame.shape[1] or y1 > frame.shape[0]:
+        return None
+    crop = frame[y0:y1, x0:(x0 + x1) // 2]
+    if not crop.size:
+        return None
+    h, s, v = cv2.split(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV))
+    hues = h[(s > 95) & (v > 85)]
+    if hues.size < 0.06 * h.size:
+        return None
+    for color, mask in (("rush", (hues < 10) | (hues >= 165)),
+                        ("impact", (hues >= 17) & (hues <= 37)),
+                        ("safe", (hues >= 90) & (hues <= 125)),
+                        ("risk", (hues >= 130) & (hues < 165))):
+        if mask.mean() >= 0.7:
+            return color
+    return None
 
 
 def _classify_codes_vision(device, options, brain, log=print) -> None:
@@ -635,6 +768,13 @@ def _classify_codes_vision(device, options, brain, log=print) -> None:
         if not o.get("screen"):
             continue
         x0, y0, x1, y1 = o["screen"]
+        color = _icon_color(frame, o["icon"]) if o.get("icon") else None
+        if color:
+            o["color"] = color
+            if o.get("name"):
+                CODE_COLORS[o["name"]] = color
+            log(f"  图标定色: {o['name']} → {color}")
+            continue
         w, h = x1 - x0, y1 - y0
         m = _match_code_color(frame, (x0 + int(w * 0.03), y0 + int(h * 0.03),
                                       x1 - int(w * 0.03), y0 + int(h * 0.7)))
@@ -646,7 +786,7 @@ def _classify_codes_vision(device, options, brain, log=print) -> None:
             log(f"  模板定色: {o['name']} → {color}（{score:.2f}）")
         else:
             rest.append(o)
-    if not rest:
+    if not rest or brain is None:
         return
     for o in rest:
         if not o.get("screen"):
@@ -727,8 +867,8 @@ def _walk_all(tree):
 
 def _find_text_nodes(tree, keyword: str):
     """[(node)]：TMP 文本包含关键词的节点（覆盖层选项/确认按钮定位用）。"""
-    return [n for n in _walk_all(tree)
-            if keyword in ((n.get("text") or ""))]
+    return [n for n, on in _walk_active_tree(tree)
+            if on and keyword in ((n.get("text") or ""))]
 
 
 def _click_text_center(device, tree, keyword: str, log=print) -> bool:
@@ -749,34 +889,54 @@ def _click_text_center(device, tree, keyword: str, log=print) -> bool:
     return False
 
 
+def _loss_prompt(tree) -> str | None:
+    """战败弹窗不能交给通用奖励逻辑关闭，也不能因恰好在目标层就报归还成功。"""
+    game_over = False
+    for n, on in _walk_active_tree(tree):
+        if on and n["name"] == "Popup_Confirm_Insurance(Clone)":
+            return "insurance"
+        if on and n["name"] == "Popup_NetherGameOver(Clone)":
+            game_over = True
+    return "defeated" if game_over else None
+
+
 def _gate_present(tree) -> bool:
-    return any(n.get("text") and "続行する" in n["text"] for n in _walk_all(tree))
+    # 归还二次确认、持码列表都把续行页留在下层，按钮仍可交互。
+    popups = [n["name"] for n, on in _walk_active_tree(tree)
+              if on and n["name"].startswith("Popup_") and n["name"].endswith("(Clone)")]
+    if len(popups) == 1 and "ExploreContinue" in popups[0]:
+        return True
+    if popups:
+        return False
+    return bool(_find_text_nodes(tree, "続行する") and _find_text_nodes(tree, "帰還する"))
 
 
-def _resolve_heal(device, led: AbyssLedger, log=print) -> None:
+def _resolve_heal(device, led: Ledger, log=print) -> None:
     """回复房三选一（浄化-30侵蚀 / 休憩+30%HP / 変換）——按 pick_heal 选卡+確定。"""
-    from .abyss_plan import pick_heal
     tree = device.ui_tree(max_nodes=30000)
-    verb = pick_heal(led)
+    verb = AbyssMode.for_ledger(led).planner.pick_heal(led)
     kw = {"purify": "浄化", "rest": "休憩", "convert": "変換"}[verb]
     if not _click_text_center(device, tree, kw, log=log):
-        raise RuntimeError(f"回复房未找到选项『{kw}』")
-    time.sleep(0.6)
-    tree2 = device.ui_tree(max_nodes=30000)
+        raise AbyssStop(f"回复房未找到选项『{kw}』")
+    tree2 = _ready_tree(device, lambda t: _button(t, "/Button_Confirm"), "回复房确认")
     if not _click_text_center(device, tree2, "確定", log=log):
-        device.click_ui(639, 651)
-        log("  点击 確定(兜底坐标)")
+        raise AbyssStop("回复房没有可用确认按钮")
+    if verb == "rest":
+        led.hp_lost_pct = max(0, led.hp_lost_pct - 30)
+        if AbyssMode.for_ledger(led) is AbyssMode.REFRESH and led.fallen:
+            log(f"  [回复房] 倒下 {led.fallen} 人，已选择休憩回血复活")
+            led.fallen = 0
     if verb == "purify":
         led.erosion = max(0, led.erosion - 30)
 
 
+def _event_popup(tree):
+    return next((n for n, on in _walk_active_tree(tree)
+                 if on and n["name"] == "Popup_NetherEvent(Clone)"), None)
+
+
 def _event_overlay_present(tree) -> bool:
-    """事件覆盖层 Popup_NetherEvent 是否在场（不切场景名；可能连续多轮，31F 实测）。"""
-    for n in _walk_all(tree):
-        b = n.get("button")
-        if b and "Popup_NetherEvent" in b.get("path", ""):
-            return True
-    return False
+    return _event_popup(tree) is not None
 
 
 def _walk_node(n):
@@ -806,29 +966,28 @@ def _collect_event_options(tree) -> tuple[list[dict], dict]:
     """
     def _subtree_desc(root) -> str:
         parts = [(c["screen"][1], c["text"])
-                 for c in _walk_node(root)
-                 if c.get("name") == "Text" and c.get("text")
+                 for c, visible in _walk_active(root)
+                 if visible and c.get("name") == "Text" and c.get("text")
                  and c.get("screen") and not _is_locked_text(c["text"])]
         return "".join(t for _, t in sorted(parts))
 
-    popup = next((n for n in _walk_all(tree)
-                  if n["name"].startswith("Popup_NetherEvent")), None)
+    popup = _event_popup(tree)
     if popup is None:
         return [], {}
-    popup_nodes = list(_walk_node(popup))
+    popup_nodes = [n for n, on in _walk_active(popup) if on]
     cards = []      # (树节点, button dict, title, title screen)
     for n in popup_nodes:
         b = n.get("button")
         if not b:
             continue
-        tnode = next((c for c in _walk_node(n)
-                      if c.get("name") == "TitleText" and c.get("text")), None)
+        tnode = next((c for c, visible in _walk_active(n)
+                      if visible and c.get("name") == "TitleText" and (c.get("text") or "").strip()), None)
         if tnode:
             cards.append((n, b, tnode.get("text"), tnode.get("screen")))
     options, btn_map = [], {}
     for node, b, tt, tscr in cards:
-        if not tscr or tscr[0] < 0:
-            continue            # 屏外装饰卡（x<0）
+        if not tscr or not (0 <= tscr[0] < tscr[2] <= VIEW_W and 0 <= tscr[1] < tscr[3] <= VIEW_H):
+            continue            # 仍在滑入或未完成布局，不能拿标题坐标点击
         desc = _subtree_desc(node)
         if not desc:
             s0, s1 = tscr[0], tscr[2]
@@ -840,45 +999,143 @@ def _collect_event_options(tree) -> tuple[list[dict], dict]:
                            and s0 - 20 <= (x["screen"][0] + x["screen"][2]) / 2 <= s1 + 20
                            and ytop <= x["screen"][1] <= ybot)
             desc = "".join(t for _, t in parts)
-        if desc:
-            options.append({"title": tt, "desc": desc, "screen": tscr})
-            btn_map[tt] = b
+        # 免费离开卡只有标题，缺失效果行也要参与比较。
+        options.append({"title": tt, "desc": desc, "screen": tscr})
+        btn_map[tt] = b
     return options, btn_map
 
 
-def _resolve_event(device, led: AbyssLedger, brain, log=print) -> None:
-    """事件房：选项效果行按卡子树收集 + 正则解析（机械化文案），可疑时 LLM 复读
-    交叉验证；pick_event 拍板（侵蚀安全线硬约束）。
+_EVENT_CONFIRM = "/Popup_NetherEvent(Clone)/Anim/ButtonSet/Button_Confirm"
+
+
+def _event_blocked(tree):
+    # 事件可留在获码、奖励等其他弹窗后面，按钮仍显示为可用。
+    return any(on and n["name"].startswith("Popup_") and n["name"].endswith("(Clone)")
+               and n["name"] != "Popup_NetherEvent(Clone)" for n, on in _walk_active_tree(tree))
+
+
+def _event_choices_ready(tree):
+    """事件外壳先于卡片出现。可用选项、代价和点击位置都要稳定，不能隔着动画按确认。"""
+    popup = _event_popup(tree)
+    if not popup or _event_blocked(tree):
+        return None
+    active = [n for n, on in _walk_active(popup) if on]
+    if any(n["name"] == "SkipButton" for n in active):
+        return None
+    options, buttons = _collect_event_options(tree)
+    # 只数当前激活的卡槽。四门事件可有 4 张，其他事件经常只有 2 或 3 张。
+    slots = sum(bool(re.fullmatch(r"Choice\d+", n["name"])) for n in active)
+    paths = [n["button"]["path"] for n in active if n.get("button")
+             and re.search(r"/Choice\d+/Button$", n["button"]["path"])]
+    if (not options or len(options) != len(buttons) or len(options) != len(set(paths))
+            or (slots and slots != len(options)) or not any(b.get("interactable") for b in buttons.values())):
+        return None
+    return tuple((o["title"], o["desc"], buttons[o["title"]]["path"],
+                  buttons[o["title"]]["interactable"], tuple(o["screen"])) for o in options)
+
+
+def _wait_event_choices(device):
+    return _ready_tree(device, _event_choices_ready, "事件卡片加载并可选", timeout=30, quiet=0.4)
+
+
+def _selected_event_paths(tree):
+    """旧界面若没有 Selected 标记则返回 None，空集合表示尚未选中。"""
+    popup = _event_popup(tree)
+    if not popup:
+        return None
+    selected = set()
+    marked = False
+    for n, on in _walk_active(popup):
+        b = n.get("button")
+        if not on or not b or not re.search(r"/Choice\d+/Button$", b["path"]):
+            continue
+        for x, visible in _walk_active(n):
+            if x["name"] == "Selected":
+                marked = True
+                if visible:
+                    selected.add(b["path"])
+    return selected if marked else None
+
+
+def _choose_event_card(device, tree, title, log=print):
+    """只点击当前卡片的标题区域。命中别的卡片时绝不提交。"""
+    options, buttons = _collect_event_options(tree)
+    button = buttons.get(title)
+    if not button or not button.get("interactable"):
+        raise AbyssStop(f"事件选项『{title}』不可用")
+    path = button["path"]
+    selected = _selected_event_paths(tree)
+    if selected != {path}:
+        card = next(o for o in options if o["title"] == title)
+        x0, y0, x1, y1 = card["screen"]
+        x, y = (x0 + x1) // 2, (y0 + y1) // 2
+        log(f"  选择事件『{title}』({x},{y})")
+        try:
+            hit = device.click_ui(x, y) or ""
+        except Exception as exc:
+            raise AbyssStop("事件卡片点击失败，未确认") from exc
+        hit_card = re.search(r"/Choice\d+/Button(?:/|$)", hit or "")
+        if "PullOut" in hit or "Retreat" in hit or (hit_card and not path.endswith(hit_card[0].rstrip("/"))):
+            raise AbyssStop(f"未点中『{title}』，未确认")
+
+    def confirmed(t):
+        confirm = _button(t, _EVENT_CONFIRM)
+        if not confirm or _event_blocked(t):
+            return None
+        picked = _selected_event_paths(t)
+        if picked is None and selected is None:
+            return confirm
+        if picked and picked != {path}:
+            raise AbyssStop(f"事件选中项与『{title}』不符，未确认")
+        if picked == {path} and _collect_event_options(t)[1].get(title, {}).get("path") == path:
+            return confirm
+
+    ready = _ready_tree(device, confirmed, "事件选项选中", timeout=8)
+    device.click_by_path(_button(ready, _EVENT_CONFIRM))
+    log("  点击 確定")
+
+
+def _event_result(device, before, led, brain, log, *, battle_strategy: StrategySource = BattleStrategy.AUTO):
+    """同场景空白帧不算完成。先处理叠在事件上的掉码，再比较下一轮卡片。"""
+    before_ids = [(o["title"], o["desc"]) for o in _collect_event_options(before)[0]]
+
+    def outcome(t):
+        sc = t.get("scene")
+        if sc in ("ExplorationBattle", "ExplorarionNetherResult"):
+            return sc
+        if _code_popup_present(t) or _overlay_present(t):
+            return "reward"
+        if _event_overlay_present(t):
+            # 选中和退场动画会平移卡片，位置变化不代表下一轮。
+            cards = _event_choices_ready(t)
+            if cards and [row[:2] for row in cards] != before_ids and not _button(t, _EVENT_CONFIRM):
+                return cards
+            return None
+        return _map_ready(t) if _unlocked(t) and not _overlay_popup_open(t) else None
+
+    for _ in range(12):
+        result = _ready_tree(device, outcome, "事件结果", timeout=45)
+        if result.get("scene") != "Nether":
+            resolve_battle(device, led, brain, log=log, battle_strategy=battle_strategy)
+            return "settled"
+        if _code_popup_present(result) or _overlay_present(result):
+            _result_step(device, led, brain, log=log, tree=result)
+            continue
+        return "next_round" if _event_overlay_present(result) else "back_map"
+    raise AbyssStop("事件结果浮层未关闭")
+
+
+def _resolve_event(device, led: Ledger, brain, log=print, *,
+                   battle_strategy: StrategySource = BattleStrategy.AUTO, routes=()) -> None:
+    """事件房按卡片收集并解析效果，可疑时用模型复核，再按当前版本规则排序。
     事件可能连续多轮（31F 实测：第一轮確定后又弹第二轮营地事件），逐轮处理直到
     回图或触发内置战斗。"""
-    from .abyss_plan import effective_erosion_cost, parse_event_desc, pick_event
+    from .abyss_plan import effective_erosion_cost, parse_event_desc
 
-    def one_round(tree) -> None:
-        def _event_btn(name):
-            for n in _walk_all(device.ui_tree(max_nodes=30000)):
-                b = n.get("button")
-                if b and n["name"] == name and "NetherEvent" in b.get("path", ""):
-                    return b
-            return None
-
-        # 覆盖层入场动画期选项卡/按钮未挂全（42F 实测空表被误判死局），等就绪
-        for _ in range(8):
-            probe_opts, _ = _collect_event_options(tree)
-            if len([o for o in probe_opts if o["screen"][0] >= 0]) >= 2:
-                break
-            time.sleep(1.0)
-            tree = device.ui_tree(max_nodes=30000)
+    def one_round(tree):
         options, btn_map = _collect_event_options(tree)
-        if not options:
-            raise RuntimeError("事件房未找到选项卡")
-
         parsed = [parse_event_desc(o["desc"]) for o in options]
-        # LLM 交叉验证（2026-09-03 加固）：效果文案变体多（rich 标签/省略写法），
-        # 树读出现 unknown、或高侵蚀区存在带侵蚀代价的选项时，截图让模型逐卡复读。
-        # 合并原则=代价取较大、收益取 LLM 值——一切从保守（暴毙血本无归）。
-        risky = (any(p["erosion_unknown"] for p in parsed)
-                 or (led.erosion >= led.erosion_safe - 20
-                     and any(effective_erosion_cost(p) > 0 for p in parsed)))
+        risky = any(p["erosion_unknown"] for p in parsed)
         if brain is not None and risky:
             try:
                 frame = device.screenshot()
@@ -905,7 +1162,7 @@ def _resolve_event(device, led: AbyssLedger, brain, log=print) -> None:
                     p["coin_cost"] = max(p["coin_cost"], int(j.get("coin_cost") or 0))
                     p["erosion_gain"] = int(j.get("erosion_gain") or 0) or p["erosion_gain"]
                     p["hp_gain"] = int(j.get("hp_gain") or 0) or p["hp_gain"]
-                    p["code_gain"] = bool(p["code_gain"] or j.get("code_gain"))
+                    p["code_gain"] = not p["chaos_code"] and bool(p["code_gain"] or j.get("code_gain"))
                     p["item_gain"] = bool(p["item_gain"] or j.get("item_gain"))
                     if p["erosion_unknown"] and (p["erosion_cost"] or p["erosion_gain"]):
                         p["erosion_unknown"] = False
@@ -915,6 +1172,8 @@ def _resolve_event(device, led: AbyssLedger, brain, log=print) -> None:
 
         def _p_summary(p: dict) -> str:
             seg = []
+            if p.get("success_pct") is not None:
+                seg.append(f"成功率{p['success_pct']}%")
             if p["hp_cost"]:
                 seg.append(f"HP-{p['hp_cost']}%")
             if p["hp_gain"]:
@@ -925,98 +1184,59 @@ def _resolve_event(device, led: AbyssLedger, brain, log=print) -> None:
                 seg.append(f"侵-{p['erosion_gain']}")
             if p["erosion_unknown"]:
                 seg.append("侵?未知")
+            if p["coin_gain"]:
+                seg.append(f"币+{p['coin_gain']}")
             if p["coin_cost"]:
                 seg.append(f"币-{p['coin_cost']}")
-            if p["code_gain"]:
+            if p["chaos_code"]:
+                seg.append("强制混沌代码")
+            elif p["code_gain"]:
                 seg.append("码")
             if p["item_gain"]:
                 seg.append("物")
-            return "+".join(seg) or "无效果"
+            if p["special_battle"]:
+                seg.append("特殊战斗")
+            if p["key_gain"]:
+                seg.append(f"钥匙+{p['key_gain']}")
+            if p["key_cost"]:
+                seg.append(f"钥匙-{p['key_cost']}")
+            return "+".join(seg) or "无额外代价或奖励"
 
         log("  [事件解析] " + "；".join(
             f"『{o['title']}』{_p_summary(p)}" for o, p in zip(options, parsed)))
 
-        # 选项可选性 = 选项卡按钮 interactable（42F 实测）：文案「条件を満たしていない/
-        # 選択できません」不代表不可选——按钮活即可选，確定会亮、效果照常发生。事件是
-        # 必答题：进房后不能横走/后退，X 关闭会自动重弹、地图锁死到选完为止，唯一出路
-        # 是完成一个可选选项。文案 locked 判定弃用。屏外装饰卡（x<0）排除。
-        for o in options:
-            b = btn_map.get(o["title"])
-            o["selectable"] = bool(b and b.get("interactable")
-                                   and o["screen"] and o["screen"][0] >= 0)
-        order = sorted((k for k, o in enumerate(options) if o["selectable"]),
-                       key=lambda k: event_score(parsed[k], led), reverse=True)
-        if not order:
-            raise RuntimeError("事件所有选项按钮均不可选（疑似死局）——需人工")
-        confirmed = False
-        for k in order:
-            o = options[k]
-            log(f"  事件『{o['title']}』效果={parsed[k]!r}")
-            if not _click_text_center(device, tree, o["title"], log=log):
-                continue
-            time.sleep(0.6)
-            cf = _event_btn("Button_Confirm")
-            if cf and cf.get("interactable"):
-                device.click_by_path(cf["path"])
-                log("  点击 確定")
-                confirmed = True
-                break
-            log("  確定未亮，换下一个可选选项")
-        if not confirmed:
-            raise RuntimeError("事件没有任何可確定的选项——需人工")
-        p = parsed[k]   # k 即确认选项在 options/parsed 中的下标
-        led.hp_lost_pct += p["hp_cost"]
-        led.erosion = max(0, led.erosion - p["erosion_gain"] + effective_erosion_cost(p))
-        led.coins = max(0, led.coins - p["coin_cost"])
-        # 事件可能触发内置特殊战斗（野兽类，实测 2026-08-30）：等它打完并走完整结算流
-        # （QUEST CLEAR→代码弹窗/報酬→回图）；也可能直接弹下一轮事件（31F 实测）或干净
-        # 回图。确定后转场启动有延迟窗，场景短暂仍是 Nether——前 ~10s 不下"无战斗"结论。
-        saw_other = False
-        for i in range(100):
-            time.sleep(3.0)
-            sc = _scene(device)
-            if sc == "ExplorarionNetherResult":
-                resolve_battle(device, led, brain, log=log)   # 已在 Result → 直接进结算流
-                return
-            if sc != "Nether":
-                saw_other = True    # 战斗/转场进行中
-                continue
-            tree = device.ui_tree(max_nodes=30000)
-            if _event_overlay_present(tree):
-                break               # 下一轮事件，回外层继续
-            if _overlay_present(tree):
-                _result_step(device, led, brain, log=log, tree=tree)   # 事件结果页(確認して次へ)
-                continue
-            if saw_other or i > 3:
-                return              # 打完回图；或无战斗直接回图
+        # 以按钮可操作状态为准，锁定提示可能在模板里常驻。
+        selected = [i for i, o in enumerate(options) if btn_map[o["title"]].get("interactable")]
+        mode = AbyssMode.for_ledger(led)
+        choices = [parsed[i] for i in selected]
+        if mode is AbyssMode.REFRESH:
+            k = selected[mode.planner.pick_event(choices, led, routes=routes)]
         else:
-            raise RuntimeError("事件房确定后 5 分钟未出结算也未回图——需人工")
+            k = selected[mode.planner.pick_event(choices, led)]
+        title, p = options[k]["title"], parsed[k]
+        log(f"  事件『{title}』效果={p!r}")
+        _choose_event_card(device, tree, title, log)
+        led.hp_lost_pct = max(0, led.hp_lost_pct + p["hp_cost"] - p["hp_gain"])
+        led.erosion = max(0, led.erosion - p["erosion_gain"] + effective_erosion_cost(p))
+        led.coins = max(0, led.coins + p["coin_gain"] - p["coin_cost"])
+        led.keys = max(0, led.keys + p["key_gain"] - p["key_cost"])
+        return _event_result(device, tree, led, brain, log, battle_strategy=battle_strategy)
 
     for _round in range(6):
-        tree = device.ui_tree(max_nodes=30000)
-        if not _event_overlay_present(tree):
+        if one_round(_wait_event_choices(device)) != "next_round":
             return
-        one_round(tree)
+    raise AbyssStop("事件连续超过 6 轮，请人工检查")
 
 
-SHOP_CODE_PLACEHOLDER = "アビスコード名アビス①"   # 非代码格 AbyssCode 模板的默认名
-
-
-def _collect_shop_offers(tree) -> tuple[list[dict], int]:
-    """商店弹窗各格 → (offers, coins)。结构（2026-09-06 勘探 dump 实锤）：
-    Popup_NetherShop(Clone)/Anim/Contnet/Right/Box/List_NetherShop{ (N)}/Button_Price
-    ——名称在 Item/TextName，价格在 RootUI/Parts/Text（纯数字 Text），售罄=SoldOut
-    节点 active；AbyssCode 模板子树的 AbyssCodeName 文本非占位符即代码商品（非代码
-    格挂的是模板默认值）。币余额在 ButtonSet/InfomationBar/NetherCoinHeader。
-    offer: {name, price, sold, screen, btn, color}。币余额只认商店弹窗自己的
-    NetherCoinHeader——地图层还有一个同名旧值头部，全树搜会读错（实测 80 读成 130）。"""
+def _collect_shop_offers(tree) -> tuple[list[dict], int | None]:
+    """余额仅认弹窗头部。300 币也可能是鉴定透镜，必须核对激活的装备缩略图。"""
     offers, coins = [], None
-    popup = next((n for n in _walk_all(tree)
-                  if n.get("name") == "Popup_NetherShop(Clone)"), None)
+    popup = next((n for n, on in _walk_active_tree(tree)
+                  if on and n.get("name") == "Popup_NetherShop(Clone)"), None)
     if popup is None:
         return offers, 0
-    for n in _walk_node(popup):
-        if n.get("name") == "NetherCoinHeader":
+    for n, on in _walk_active(popup):
+        if on and n.get("name") == "NetherCoinHeader":
             for x in _walk_node(n):
                 if x.get("name") == "Coin":
                     for v in _walk_node(x):
@@ -1024,130 +1244,146 @@ def _collect_shop_offers(tree) -> tuple[list[dict], int]:
                             m = re.search(r"(\d+)", str(v["text"]).replace(",", ""))
                             if m:
                                 coins = int(m.group(1))
-    for lst in _walk_node(popup):
-        if not lst.get("name", "").startswith("List_NetherShop"):
+    listings = (n for n, on in _walk_active(popup) if on and n["name"].startswith("List_NetherShop"))
+    for slot, lst in enumerate(listings):
+        if not lst.get("children"):
             continue
-        name = btn = screen = None
-        price = 0
-        sold = False
-        code_names = []
-        for x in _walk_node(lst):
-            nm = x.get("name")
-            if nm == "TextName" and x.get("text") and name is None:
-                name = x["text"]
-            elif nm == "Button_Price" and x.get("button"):
-                btn = x["button"]["path"]
-                screen = x.get("screen")
-            elif nm == "Text" and str(x.get("text") or "").replace(",", "").isdigit():
-                price = int(str(x["text"]).replace(",", ""))
-            elif nm == "SoldOut" and x.get("active"):
-                sold = True
-            elif nm == "AbyssCodeName":
-                for t in _walk_node(x):
-                    if t.get("text") and t["text"] != SHOP_CODE_PLACEHOLDER:
-                        code_names.append(t["text"])
-        if btn is None:
+        active = [x for x, on in _walk_active(lst) if on]
+        btn = next((x for x in active if x["name"] == "Button_Price" and x.get("button")), None)
+        if not btn:
             continue
-        color = None
-        for cn in code_names:
-            if name is None or cn == name:
-                color = CODE_COLORS.get(cn)
-                break
-        offers.append({"name": name or (code_names[0] if code_names else "?"),
-                       "price": price, "sold": sold, "screen": screen,
-                       "btn": btn, "color": color})
-    return offers, coins or 0
+        name = next((x["text"] for x in active if x["name"] == "TextName" and x.get("text")), "")
+        price = next((int(x["text"]) for x in active
+                      if x["name"] == "Text" and (x.get("text") or "").isdigit()), 0)
+        equipment = any(x["name"] == "EquipmentNether" for x in active)
+        code = not equipment and any(x["name"] == "AbyssCode" for x in active)
+        bag = equipment and "袋" in name
+        item = not equipment and not code and any(x["name"] == "Thumbnail_Item_Value" for x in active)
+        offers.append({"name": name, "price": price, "code": code, "item": item, "slot": slot,
+                       "buyable": bool(btn["button"].get("interactable")),
+                       "color": CODE_COLORS.get(name) if code else None,
+                       "icon": next((x.get("screen") for x in active
+                                     if x["name"] == "Sprite_AbyssSkill2"), None),
+                       "bag": bag, "gold_bag": bag and price == GOLD_BAG_PRICE,
+                       "sold": any(x["name"] == "SoldOut" for x in active),
+                       "screen": btn.get("screen"), "btn": btn["button"]["path"]})
+    return offers, coins
 
 
 def _shop_confirm_btn(tree) -> str | None:
-    """购买确认弹窗 Popup_Confirm_NetherShop 的購入按钮路径（在场才返回）。"""
-    for n in _walk_all(tree):
-        b = n.get("button")
-        if b and b["path"].endswith("Popup_Confirm_NetherShop(Clone)/Box/Contents/"
-                                    "Popup_ButtonSet2/Button_Confirm"):
-            return b["path"]
-    return None
+    return _button(tree, "Popup_Confirm_NetherShop(Clone)/Box/Contents/"
+                   "Popup_ButtonSet2/Button_Confirm")
 
 
-def _shop_reward_close(tree) -> str | None:
-    """买码获得页 Popup_FullScreen_AbyssCodeReceived 的关闭按钮路径（在场才返回）。"""
-    for n in _walk_all(tree):
-        b = n.get("button")
-        if b and "Popup_FullScreen_AbyssCodeReceived" in b["path"] \
-                and b["path"].endswith("FullScreenCloseButton"):
-            return b["path"]
-    return None
+def _verify_purchase(tree, offer, coins, mode=AbyssMode.REFRESH, *, final_shop=False):
+    popup = next((n for n, on in _walk_active_tree(tree)
+                  if on and n["name"] == "Popup_Confirm_NetherShop(Clone)"), None)
+    if not popup:
+        return False
+    price = offer["price"]
+    if offer.get("sold") or not offer.get("buyable", True) or not 0 < price <= coins:
+        return False
+    refresh = mode is AbyssMode.REFRESH
+    reserve = GOLD_BAG_PRICE if refresh and not final_shop else 0
+    if refresh and offer.get("gold_bag") and price == GOLD_BAG_PRICE:
+        kind = "EquipmentNether"
+    elif refresh and final_shop and offer.get("bag"):
+        kind = "EquipmentNether"
+    elif refresh and final_shop and offer.get("item"):
+        kind = "Thumbnail_Item_Value"
+    elif offer.get("code") and offer.get("color") and price <= coins - reserve:
+        kind = "AbyssCode"
+    else:
+        return False
+    nodes = [n for n, on in _walk_active(popup) if on]
+    amounts = {n["name"]: (n.get("text") or "").replace(",", "") for n in nodes
+               if n["name"] in ("ValueBefore", "ValueAfter")}
+    return (any(n["name"] == kind for n in nodes)
+            and any(n.get("text") == offer["name"] for n in nodes)
+            and amounts.get("ValueBefore") == str(coins)
+            and amounts.get("ValueAfter") == str(coins - price))
 
 
-def _shop_buy_one(device, offer: dict, log=print) -> None:
-    """点价格按钮 → 確認弹窗購入 → 获得页关掉，回到商店格列表。"""
-    device.click_by_path(offer["btn"])
-    confirm = None
-    for _ in range(20):
-        time.sleep(0.5)
-        confirm = _shop_confirm_btn(device.ui_tree(max_nodes=12000))
-        if confirm:
-            break
-    if confirm is None:
-        raise RuntimeError("商店購入確認弹窗未挂出")
-    device.click_by_path(confirm)
-    close = None
-    for _ in range(30):
-        time.sleep(0.5)
-        close = _shop_reward_close(device.ui_tree(max_nodes=12000))
-        if close:
-            break
-    if close:
+def _shop_buy_one(device, offer: dict, led: Ledger, log=print, *, final_shop=False) -> None:
+    coins = led.coins
+    # 两行第一格同路径，Invoke 会买错。射线点实际格子后再校验品名和余额。
+    x0, y0, x1, y1 = offer["screen"]
+    device.click_ui((x0 + x1) // 2, y1 - 30)
+    tree = _ready_tree(device, _shop_confirm_btn, "商店购买确认")
+    if not _verify_purchase(tree, offer, coins, AbyssMode.for_ledger(led), final_shop=final_shop):
+        raise AbyssStop("商品类型、名称或扣款金额不符，未确认购买")
+    device.click_by_path(_shop_confirm_btn(tree))
+    log(f"  商店购买 {offer['name']}（{offer['price']} 深渊币）")
+
+    def purchased(t):
+        if _shop_confirm_btn(t):
+            return None
+        if _overlay_present(t):
+            return "reward"
+        items, balance = _collect_shop_offers(t)
+        if items and balance == coins - offer["price"] and any(
+                x["sold"] and x["name"] == offer["name"] and x["price"] == offer["price"]
+                and x["slot"] == offer["slot"] for x in items):
+            return "sold"
+
+    tree = _ready_tree(device, purchased, "商店发奖")
+    if _overlay_present(tree):
+        close = _overlay_close_btn(tree)
+        if not close or "/Popup_NetherShop(" in close:
+            raise AbyssStop("商店奖励页未找到关闭按钮")
         device.click_by_path(close)
-    else:   # 获得页没等到关闭按钮——確認して次へ 射线兜底
-        _click_text_center(device, device.ui_tree(max_nodes=12000),
-                           "確認して次へ", log=log)
-    time.sleep(1.5)
-    device.wait_settled(device.screenshot())
+        _ready_tree(device, lambda t: purchased(t) == "sold", "商品售罄")
+    led.coins = coins - offer["price"]
+    if offer["code"]:
+        led.grant(offer["name"], offer["color"])
 
 
-def _resolve_shop(device, led: AbyssLedger, brain, log=print) -> None:
-    """商店：刷出配额缺口色系的代码且买得起 → 主动买（用户 2026-09-06 指示），
-    全部下手后按 X 走人。缺口判定复用 pick_code 规则：deficit>0（冲突对同拿
-    只互减 combo 计数，不拦）；未知色保守不买（宁可漏买不花冤枉钱）；
-    持码满 carry_cap 不买。"""
-    offers, coins = _collect_shop_offers(device.ui_tree(max_nodes=30000))
-    if coins:
-        led.coins = coins
-    unknown = [o for o in offers if o["color"] is None and not o["sold"]
-               and o["name"] not in ("?",)]
-    # 模板定色 → LLM 视觉兜底（同拿码弹窗管线，定色入册下次零成本）
-    if brain is not None and unknown:
-        _classify_codes_vision(device, unknown, brain, log=log)
-        offers, coins = _collect_shop_offers(device.ui_tree(max_nodes=30000))
-        if coins:
-            led.coins = coins
-    while True:
-        cands = []
-        for o in offers:
-            if o["sold"] or o["color"] is None or o["price"] <= 0:
-                continue
-            if led.deficit(o["color"]) <= 0 or led.total_codes() >= led.carry_cap:
-                continue
-            if o["price"] > led.coins:
-                continue
-            cands.append(o)
-        if not cands:
-            log(f"  商店: 无可买代码（币 {led.coins}，货架 "
-                f"{[(o['name'], o['color'], o['price'], '售罄' if o['sold'] else '') for o in offers]}）")
-            break
-        cands.sort(key=lambda o: (-led.deficit(o["color"]), o["price"]))
-        pick = cands[0]
-        log(f"  商店: 买 {pick['name']}（{pick['color']}，{pick['price']}币，"
-            f"缺口 {led.deficit(pick['color'])}）")
-        _shop_buy_one(device, pick, log=log)
-        led.buffs[pick["color"]] = led.buffs.get(pick["color"], 0) + 1
-        led.coins = max(0, led.coins - pick["price"])
-        pick["sold"] = True   # 本轮循环内防重买；下轮重新读树刷新
-        offers, coins2 = _collect_shop_offers(device.ui_tree(max_nodes=30000))
-        if coins2:
-            led.coins = coins2
-    _close_overlay(device, log=log)
+def _resolve_shop(device, led: Ledger, brain, log=print, *, routes: tuple[Route, ...] | None = None) -> None:
+    """刷新版末店取消金袋预算。旧版仍按原配额直接买码。"""
+    mode = AbyssMode.for_ledger(led)
+    refresh = mode is AbyssMode.REFRESH
+    final_shop = False
+    floor = led.floor
+
+    def stocked(t):
+        if _shop_confirm_btn(t):
+            raise AbyssStop("商店已有购买确认，请先人工检查")
+        items, coins = _collect_shop_offers(t)
+        if items and coins is not None and all(o["sold"] or (o["name"] and o["price"]) for o in items):
+            return items, coins
+
+    for turn in range(7):  # 货架最多 6 格，每次购买后重新读取库存和余额
+        tree = _ready_tree(device, stocked, "商店货架")
+        offers, led.coins = _collect_shop_offers(tree)
+        if refresh and turn == 0:
+            # 进房时账本尚未 +1，从弹窗接手时则已经对过账。优先用现场层数和道路。
+            floor = (_map_ready(tree, mode) or {}).get("floor", led.floor + int(routes is not None))
+            future = shop_routes(tree) or routes or ()
+            final_shop = mode.planner.spend_down(led, floor, future)
+            policy = "预计最后一家，先买装备袋再用余款" if final_shop else "优先金袋，预留下一只金袋预算"
+            log(f"  商店 {floor}F，目标 {led.target_floor}F，{policy}")
+
+        available = [o for o in offers if o["buyable"] and not o["sold"] and o["screen"]
+                     and 0 < o["price"] <= led.coins]
+        reserve = GOLD_BAG_PRICE if refresh and not final_shop else 0
+        codes = [o for o in available if o["code"] and o["price"] <= led.coins - reserve]
+        # 买得起装备袋时无需先截图识别代码。买后重新读货架，按实际余额继续决策。
+        offer = next((o for o in available if refresh and o["gold_bag"]), None)
+        if not offer:
+            unknown = [o for o in codes if not o["color"]]
+            if unknown and not (final_shop and any(o["bag"] for o in available)):
+                _classify_codes_vision(device, unknown, brain, log=log)
+            offer = (mode.planner.pick_last_purchase(available, led, floor=floor) if final_shop
+                     else mode.planner.pick_shop_code(codes, led))
+        if offer:
+            _shop_buy_one(device, offer, led, log=log, final_shop=final_shop)
+            continue
+        if refresh and codes and led.total_codes() < led.carry_cap and not led.optional_slots():
+            log("  预计本段侵蚀将跨过整百，为强制负面代码留 1 格")
+        log(f"  商店结束，剩余 {led.coins} 币")
+        _close_shop(device, log=log)
+        return
+    raise AbyssStop("商店购买次数异常")
 
 
 def _close_shop(device, log=print) -> None:
@@ -1159,8 +1395,8 @@ def _collect_treasure_options(tree) -> tuple[list[dict], dict]:
     """宝箱弹窗三卡（Popup_NetherTreasure/Anim/Contnet/Select/{Key,Hp,Abyss}，Contnet
     是游戏内拼写）→ (options, btn_map)。kind=key/hp/erosion，代价数字从卡内文本提取
     （'HP-40%'/'浸食+40'/Value'-1'），读不到按 9999 保守（只会沦为最后兜底）。"""
-    popup = next((n for n in _walk_all(tree)
-                  if n["name"].startswith("Popup_NetherTreasure")), None)
+    popup = next((n for n, on in _walk_active_tree(tree)
+                  if on and n["name"].startswith("Popup_NetherTreasure")), None)
     if popup is None:
         return [], {}
     kind_map = {"key": "key", "hp": "hp", "abyss": "erosion"}
@@ -1173,7 +1409,7 @@ def _collect_treasure_options(tree) -> tuple[list[dict], dict]:
     options, btn_map = [], {}
     for node in sel.get("children", []):
         kind = kind_map.get(node.get("name", "").lower())
-        btn = next((x.get("button") for x in _walk_node(node) if x.get("button")), None)
+        btn = next((x.get("button") for x, on in _walk_active(node) if on and x.get("button")), None)
         if kind is None or btn is None:
             continue
         blob = "".join(x.get("text") or "" for x in _walk_node(node) if x.get("text"))
@@ -1192,38 +1428,18 @@ def _open_treasure(device, led, brain, log=print) -> None:
     """宝箱房（2026-09-03 实测改约）：开箱方式三选一是必答题——旧版先点 X 离开不可行，
     X 关掉弹窗但房不完成，Front 层候选全锁且弹窗不重弹（候选 0 卡死，现场复现）。
     流程：等弹窗选项卡挂全 → 规划器选卡 → 確定 → 排空开箱结算回图。"""
-    from .abyss_plan import pick_treasure
-    options, btn_map = [], {}
-    for _ in range(10):                       # 入场动画：弹窗/卡片延迟挂出
-        tree = device.ui_tree(max_nodes=30000)
-        options, btn_map = _collect_treasure_options(tree)
-        if options:
-            break
-        time.sleep(1.0)
-    if not options:
-        raise RuntimeError("宝箱弹窗未挂出选项卡——需人工")
+    tree = _ready_tree(device, lambda t: _collect_treasure_options(t)[0], "宝箱选项")
+    options, btn_map = _collect_treasure_options(tree)
     log("  [宝箱] " + "；".join(
         f"{o['kind']}-{o['key_cost'] + o['hp_cost'] + o['erosion_cost']}"
         + ("" if o["interactable"] else "×不可选") for o in options))
-    k = pick_treasure(options, led)
+    k = AbyssMode.for_ledger(led).planner.pick_treasure(options, led)
     o = options[k]
     device.click_by_path(btn_map[o["kind"]])
     log(f"  宝箱选卡 → {o['kind']}")
-    time.sleep(0.8)
-    cf = None
-    for _ in range(6):                        # 选中后確定才亮（动画延迟）
-        tree = device.ui_tree(max_nodes=30000)
-        cf = next((n["button"] for n in _walk_all(tree)
-                   if n.get("button")
-                   and n["button"]["path"].endswith(
-                       "Popup_NetherTreasure(Clone)/Anim/ButtonSet/Button_Confirm")),
-                  None)
-        if cf and cf.get("interactable"):
-            break
-        time.sleep(1.0)
-    if not (cf and cf.get("interactable")):
-        raise RuntimeError("宝箱確定未亮——选卡未生效，需人工")
-    device.click_by_path(cf["path"])
+    suffix = "/Popup_NetherTreasure(Clone)/Anim/ButtonSet/Button_Confirm"
+    tree = _ready_tree(device, lambda t: _button(t, suffix), "宝箱确认")
+    device.click_by_path(_button(tree, suffix))
     log("  宝箱確定")
     if o["kind"] == "hp":
         led.hp_lost_pct += o["hp_cost"]
@@ -1231,131 +1447,231 @@ def _open_treasure(device, led, brain, log=print) -> None:
         led.erosion += o["erosion_cost"]      # HUD 对账会以实测回填
     else:
         led.keys = max(0, led.keys - o["key_cost"])   # 宝箱钥匙（HUD 对账回填）
-    # 开箱结算：宝箱浮层（確認して次へ 全屏层）/获得页逐个排空，直到干净地图
-    clean = 0
-    for _ in range(30):
-        time.sleep(2.0)
-        if _scene(device) != "Nether":
-            clean = 0
-            continue
-        tree = device.ui_tree(max_nodes=30000)
-        if any(n["name"].startswith("Popup_NetherTreasure") for n in _walk_all(tree)):
-            clean = 0
-            full = next((n["button"] for n in _walk_all(tree)
-                         if n.get("button") and n["name"] == "FullScreenButton"
-                         and n["button"].get("interactable")
-                         and "Popup_NetherTreasure" in n["button"].get("path", "")), None)
-            if full:
-                device.click_by_path(full["path"])
-                log("  宝箱確認して次へ")
-            continue
-        if _code_popup_present(tree) or _overlay_present(tree) or _overlay_popup_open(tree):
-            _result_step(device, led, brain, log=log, tree=tree)
-            clean = 0
-            continue
-        clean += 1
-        if clean >= 2:
+    def outcome(t):
+        if _code_popup_present(t):
+            return "reward"
+        if any(on and n["name"].startswith("Popup_NetherTreasure") for n, on in _walk_active_tree(t)):
+            return next((n["button"]["path"] for n, on in _walk_active_tree(t)
+                         if on and n["name"] == "FullScreenButton"
+                         and n.get("button", {}).get("interactable")
+                         and "Popup_NetherTreasure" in n["button"]["path"]), None)
+        if _overlay_present(t):
+            return "reward"
+        if _unlocked(t):
+            return "map"
+
+    for _ in range(10):
+        tree = _ready_tree(device, outcome, "开箱结果", quiet=0.5)
+        state = outcome(tree)
+        if state == "map":
             return
-    raise RuntimeError("宝箱確定后 1 分钟未回干净地图——需人工")
-
-
-def _reopen_locked_room(device, led, brain, tree, log=print) -> bool:
-    """地图全锁且无任何弹窗=当前房未完成（2026-09-03 宝箱 X 卡死实测：Front 层候选
-    全灰、弹窗不重弹，唯一活口是 Back 层当前房按钮仍 interactable）。点它重拉弹窗；
-    宝箱弹窗出现则就地解决，其他弹窗交回调用方循环。返回是否采取了动作。"""
-    btns = [n["button"] for n in _walk_all(tree)
-            if n.get("button") and n["button"].get("interactable")
-            and "MapFloor_" in n["button"].get("path", "")]
-    if len(btns) != 1:
-        return False
-    device.click_by_path(btns[0]["path"])
-    log(f"  [自救] 地图全锁——重进当前房 {btns[0]['path'][-42:]}")
-    time.sleep(2.0)
-    tree2 = device.ui_tree(max_nodes=30000)
-    if any(n["name"].startswith("Popup_NetherTreasure") for n in _walk_all(tree2)):
-        _open_treasure(device, led, brain, log=log)
-    return True
+        if state == "reward":
+            _result_step(device, led, brain, log=log, tree=tree)
+        else:
+            device.click_by_path(state)
+            log("  宝箱確認して次へ")
+        time.sleep(PACING)
+    raise AbyssStop("开箱后未能回图")
 
 
 def _multipliers(tree) -> list[str]:
     """倍率弹窗的倍率值列表（"1"/"2"/"3"…）。旧版 UI=『1倍』整文本；2026-09 版=
     数值 Value 节点与『倍』单位节点相邻成对（Value 在左，包围盒略重叠）。读不到 []。"""
-    texts = [(n.get("text") or "").strip() for n in _walk_all(tree)]
-    old = [t for t in texts if re.fullmatch(r"[123]\s*倍", t)]
+    active = [n for n, on in _walk_active_tree(tree) if on and n.get("text")]
+    texts = [n["text"].strip() for n in active]
+    old = [t for t in texts if re.fullmatch(r"\d+\s*倍", t)]
     if old:
         return [m[:-1].strip() for m in old]
     vals = []
-    for b in (n for n in _walk_all(tree)
-              if (n.get("text") or "").strip() == "倍" and n.get("screen")):
+    for b in (n for n in active
+              if n["text"].strip() == "倍" and n.get("screen")):
         bs = b["screen"]
-        near = [n for n in _walk_all(tree)
+        near = [n for n in active
                 if n.get("name") == "Value" and n.get("screen")
                 and abs(n["screen"][3] - bs[3]) < 20       # 与『倍』同行
                 and -25 <= bs[0] - n["screen"][2] < 45]    # 紧贴其左
-        if near:
-            vals.append((near[0].get("text") or "").strip())
+        vals.extend(n["text"].strip() for n in near)
+        if not near:
+            return []  # 倍率单位已出现，数值仍未就绪
     return vals
 
 
-def _skip_confirm_decline(device, log=print, tries: int = 6) -> bool:
-    """スキップ確認弹窗（2026-09 版新增，倍率弹窗之前出现）：固定 行わない（不跳过）。
-    三选项 行わない/スキップ/レアスキップ = Button_Cancel/Skip/RareSkip；跳过会把
-    ゲートキー倍率锁 1 倍少拿收益，故永远 行わない。弹窗不在场返回 False。"""
-    for _ in range(tries):
-        tree = device.ui_tree(max_nodes=30000)
-        btn = next((n["button"]["path"] for n in _walk_all(tree)
-                    if "button" in n
-                    and "Popup_Confirm_NetherSkip" in n["button"]["path"]
-                    and n["button"]["path"].endswith("Button_Cancel")), None)
-        if btn is not None:
-            device.click_by_path(btn)
-            log("  スキップ確認 → 行わない（不跳过）")
-            return True
-        if any((n.get("text") or "") == "スキップ確認" for n in _walk_all(tree)):
-            time.sleep(1.0)   # 标题已挂出、按钮树未就绪（入场动画）：等一拍重读
+def _settled_floor(tree):
+    if tree.get("scene") != "NetherTop":
+        return None
+    for n, on in _walk_active_tree(tree):
+        if on and n["name"] == "Scene_NetherResult":
+            for x, path in _walk_path(n):
+                if path.endswith("/ScoreList/FloorScore/Base/Value"):
+                    text = (x.get("text") or "").strip()
+                    if text.isdigit() and 1 <= int(text) <= AbyssMode.CLASSIC.max_floor:
+                        return int(text)
+    return None
+
+
+def _gate_floor(tree, mode):
+    _check_map_mode(tree, mode)
+    hud = _map_ready(tree, mode)
+    if not hud:
+        raise AbyssStop("续行页未读到层数，未使用入场券")
+    floor = hud["floor"]
+    # 旧版某些页面 HUD 已显示下一层，按续行窗口标明的层号校对。
+    if mode is AbyssMode.CLASSIC:
+        for n in _find_text_nodes(tree, "次のフロア"):
+            match = re.search(r"次のフロア\D*(\d+)", n["text"])
+            if match and floor == int(match[1]):
+                floor -= 1
+                break
+    if not 1 <= floor <= mode.max_floor or floor % 10:
+        raise AbyssStop("续行页层数异常，未使用入场券")
+    return floor
+
+
+_SEND_POPUP = "Popup_SelectItemSendBase(Clone)"
+_SEND_BUTTONS = f"/{_SEND_POPUP}/Anim/Contnet/ItemList/Popup_ButtonSet2/"
+
+
+@dataclass(frozen=True)
+class _SendBox:
+    capacity: int
+    filled: int
+    choices: tuple[tuple[int, int, str], ...]  # y、x、按钮路径，按实际画面排序
+    confirm: str | None
+    cancel: str
+
+
+def _read_send_box(tree) -> _SendBox | None:
+    """只处理独立的安全箱。格子从上方 ItemN 读取，候选仅取下方列表可见的格子。"""
+    popups = [n for n, on in _walk_active_tree(tree)
+              if on and n["name"].startswith("Popup_") and n["name"].endswith("(Clone)")]
+    if len(popups) != 1 or popups[0]["name"] != _SEND_POPUP:
+        return None
+
+    def child(parent, name):
+        return next((n for n in parent.get("children", ()) if n.get("active", True)
+                     and n["name"] == name), {})
+
+    content = child(child(popups[0], "Anim"), "Contnet")
+    slots = [n for n in child(content, "SelectItem").get("children", ())
+             if n.get("active", True) and re.fullmatch(r"Item\d+", n["name"])]
+    # 实机选中后 Empty 仍作为底图显示。只看 Item 判定占用，并与下方 Select 数量核对。
+    if not slots or any(not (child(n, "Empty") or child(n, "Item")) for n in slots):
+        return None
+    filled = sum(bool(child(n, "Item")) for n in slots)
+    cancel = _button(tree, _SEND_BUTTONS + "Button_Cancel")
+    confirm = _button(tree, _SEND_BUTTONS + "Button_Confirm")
+    if not cancel or (filled and not confirm):
+        return None
+
+    area = child(child(content, "ItemList"), "List")
+    if child(area, "Empty") and not filled:
+        return _SendBox(len(slots), 0, (), None, cancel)
+    scroll = child(area, "ScrollerV")
+    if not scroll.get("screen"):
+        return None
+    left, top, right, bottom = scroll["screen"]
+    choices = []
+    selected = 0
+    for row in child(scroll, "Container").get("children", ()):
+        if not row.get("active", True) or row["name"] != "CellView(Clone)":
             continue
-        return False
-    raise RuntimeError("スキップ確認弹窗可见但始终没等到 行わない 按钮")
+        for tile in row.get("children", ()):
+            if not tile.get("active", True) or not tile["name"].startswith("Thumbnail_ContentAll_Nether"):
+                continue
+            if child(tile, "Select"):
+                selected += 1
+                continue
+            for n, on in _walk_active(tile):
+                btn = n.get("button", {})
+                path = btn.get("path", "")
+                if not (on and btn.get("interactable") and n.get("screen")
+                        and "/ItemList/List/ScrollerV/Container/" in path and path.endswith("/Waiting/Button")):
+                    continue
+                x0, y0, x1, y1 = n["screen"]
+                x, y = (x0 + x1) // 2, (y0 + y1) // 2
+                if left < x < right and top < y < bottom and min(x1 - x0, y1 - y0) >= 20:
+                    choices.append((y, x, path))
+                break
+    if filled != selected or not (choices or filled):
+        return None  # 仍在加载、选中状态未同步，不能把空白帧当空列表
+    return _SendBox(len(slots), filled, tuple(sorted(choices)), confirm, cancel)
 
 
-def boss_floor_continue(device, led: AbyssLedger, settle: bool, log=print) -> None:
-    """探索続行確認：settle=False → 続行する→[スキップ確認→行わない]→倍率(核验1倍)
-    →使用→安全箱キャンセル；settle=True → 帰還する（就此结算，run 结束）。"""
-    tree = device.ui_tree(max_nodes=30000)
+def _send_items(device, log=print) -> None:
+    """游戏已将稀有物品排在前面。每选一件，都等待安全箱格数和列表选中状态同步。"""
+    tree = _ready_tree(device, _read_send_box, "安全箱物品加载")
+    box = _read_send_box(tree)
+    while box.filled < box.capacity and box.choices:
+        y, x, path = box.choices[0]
+        hit = device.click_ui(x, y)
+        if hit != path and not (hit or "").startswith(path + "/"):
+            raise AbyssStop(f"安全箱选择命中异常：{hit}，未寄送")
+
+        def advanced(t):
+            current = _read_send_box(t)
+            if current and current.capacity == box.capacity and current.filled == box.filled + 1:
+                return current
+
+        tree = _ready_tree(device, advanced, "安全箱选中物品", quiet=0.2)
+        box = _read_send_box(tree)
+        log(f"  [安全箱] 已放入 {box.filled}/{box.capacity}")
+    if box.filled and box.confirm:
+        device.click_by_path(box.confirm)
+        log(f"  [安全箱] 寄送前 {box.filled} 件物品")
+    else:
+        device.click_by_path(box.cancel)
+        log("  [安全箱] 没有可寄送的物品")
+    _ready_tree(device, lambda t: not any(on and n["name"] == _SEND_POPUP
+                                         for n, on in _walk_active_tree(t)), "安全箱关闭")
+
+
+def boss_floor_continue(device, led: Ledger, settle: bool, log=print) -> None:
+    """续行只用 1 倍，按列表顺序填满安全箱。两版各自判断目标层。"""
+    mode = AbyssMode.for_ledger(led)
+    tree = _ready_tree(device, _gate_present, "续行页面")
+    if _gate_floor(tree, mode) != led.floor:
+        raise AbyssStop("无法确认续行页层数，未使用入场券")
+    settle = settle or mode.planner.ticket_decision(led) == "settle"
     kw = "帰還する" if settle else "続行する"
     if not _click_text_center(device, tree, kw, log=log):
-        raise RuntimeError(f"续行界面未找到『{kw}』")
+        raise AbyssStop(f"续行界面未找到『{kw}』")
     if settle:
+        confirm = ("/Popup_Confirm_Button2(Clone)/Box/Contents/"
+                   "Popup_ButtonSet2/Button_Confirm")
+        tree = _ready_tree(device, lambda t: _button(t, confirm) or _settled_floor(t),
+                           "归还确认")
+        if _button(tree, confirm):
+            if not any(on and "本当に帰還しますか" in (n.get("text") or "")
+                       for n, on in _walk_active_tree(tree)):
+                raise AbyssStop("归还确认内容不符，未点击")
+            device.click_by_path(_button(tree, confirm))
+        result = _ready_tree(device, lambda t: _settled_floor(t) == led.floor, "归还结算", timeout=45)
+        _reconcile_classic_counts(result, led, log)
         return
-    time.sleep(1.5)
-    # スキップ確認弹窗（2026-09 新增）：固定 行わない（不跳过）
-    if _skip_confirm_decline(device, log=log):
-        time.sleep(1.5)
-    # ゲットキー消費弹窗（2026-09 起文案为 ゲートキー）：核验倍率显示 1 倍再点使用
-    tree = device.ui_tree(max_nodes=30000)
-    texts = [n.get("text") or "" for n in _walk_all(tree)]
-    has_popup = any(("ゲットキー" in t or "ゲートキー" in t) for t in texts)
-    mults = _multipliers(tree)
-    if has_popup and any(m != "1" for m in mults):
-        raise RuntimeError(f"倍率不是 1 倍（{mults}）——中止续行，需人工核验")
-    if not _click_text_center(device, tree, "使用", log=log):
-        raise RuntimeError("倍率弹窗未找到『使用』")
-    # 续关消耗的是継続券，与 HUD 宝箱钥匙（led.keys）无关——不在此扣账
-    # （旧版误扣宝箱钥匙，2026-09-03 用户指认两者是两种东西）
-    time.sleep(1.5)
-    # 安全箱 → キャンセル
-    for attempt in range(6):
-        time.sleep(1.2)
-        tree = device.ui_tree(max_nodes=30000)
-        if _click_text_center(device, tree, "キャンセル", log=log):
-            return
-    raise RuntimeError("安全箱キャンセル未出现")
+    _use_ticket(device, log)
+
+    def next_stage(t):
+        return _button(t, _SEND_BUTTONS + "Button_Cancel") or (_unlocked(t) and not _overlay_popup_open(t))
+
+    tree = _ready_tree(device, next_stage, "安全箱或地图")
+    _finish_continuation(device, mode, tree, log)
 
 
-def reconcile(device, led: AbyssLedger, log=print) -> dict:
+def _finish_continuation(device, mode, tree, log):
+    """续行已扣券。正常续行和中途接手都先寄送，再等地图解锁。"""
+    _check_map_mode(tree, mode)
+    if _button(tree, _SEND_BUTTONS + "Button_Cancel"):
+        _send_items(device, log)
+    tree = _ready_tree(device, lambda t: _unlocked(t) and not _overlay_popup_open(t)
+                       and _map_ready(t, mode), "续行回图", timeout=45)
+    _check_map_mode(tree, mode)
+    return tree
+
+
+def reconcile(device, led: Ledger, log=print, tree=None) -> dict:
     """HUD 对账（HUD 为准回填账本）。返回差值。"""
     from .abyss_ui import read_hud
-    hud = read_hud(device)
+    hud = hud_from_tree(tree) if tree is not None else read_hud(device)
     diff = {}
     for k, v in hud.items():
         old = getattr(led, k, None)
@@ -1367,70 +1683,77 @@ def reconcile(device, led: AbyssLedger, log=print) -> dict:
     return diff
 
 
-# 结算评价页 Contents2/CodeList/CodeArea：各色代码数（H5/Value，游戏真值）。
-_CODE_COUNT_NODES = {"ImpactCode": "impact", "RushCode": "rush",
-                     "ReduceCode": "safe", "IncreaseCode": "risk"}
-
-
-def read_code_counts(tree) -> dict:
-    """结算评价页的各色持码数 {色系: 数量}。页面不在场/数值未挂出返回 {}。
-    只认 H5 小节下的 Value——RushCode 子树里的 gauge Value（恩恵ゲージ点数）不混入。"""
-    out: dict = {}
-    def walk(n):
-        yield n
-        for c in n.get("children", []):
-            yield from walk(c)
-    for n in _walk_all(tree):
-        color = _CODE_COUNT_NODES.get(n["name"])
-        if not color or color in out:
-            continue
-        for x in walk(n):
-            if x["name"] == "H5":
-                for v in walk(x):
-                    if v["name"] == "Value" and v.get("text"):
-                        t = str(v["text"]).strip().replace(",", "")
-                        if t.isdigit():
-                            out[color] = int(t)
-                        break
-                break
-    return out
-
-
-def reconcile_code_counts(device, led: AbyssLedger, log=print,
-                          timeout: float = 20.0) -> None:
-    """结算屏各色代码数对账（游戏真值回填，只增不减）：中途一切漏计入账的路径
-    （直得/奖励等）在此统一补齐。评价页未出现（超时）则静默跳过。"""
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        counts = read_code_counts(device.ui_tree(max_nodes=30000))
-        if counts:
-            diff = {}
-            for c, v in counts.items():
-                old = led.buffs.get(c, 0)
-                if v > old:
-                    diff[c] = (old, v)
-                    led.buffs[c] = v
-            if diff:
-                log(f"  [对账] 代码数回填: {diff}（有漏计入码，已按游戏真值补齐）")
-            else:
-                log(f"  [对账] 代码数与游戏一致: {counts}")
-            led.held_extra = 0   # 分色真值已回填，恢复期的未定位余量作废
-            return
-        time.sleep(2.0)
-
-
-# ---- 续局恢复持码数（アビスコード 浮层，2026-09-09） --------------------------------
-# 续局从检查点进场时游戏侧照常还原持码，但账本 buffs 从 0 起算——配额缺口虚高、
-# 满仓判定失效（2026-09-09 用户指认）。开局点开地图右侧 アビスコード 按钮读浮层：
-# - 头部「N/M」= 总持码/携带上限的游戏真值（M 随科技树提升，GUI 填的只是兜底）；
-# - 头部四色计量条（Skill01-04 的 ACGauge01-15）= 各色持码数，每码 +1 格、15 格封顶，
-#   点亮态是色系亮色、未点亮纯黑，树里只有 sprite 不可见（恩恵一覧弹窗同理），
-#   故按树给的固定格坐标截图采样判亮（2026-09-09 实测 rush 1 码恰好亮 1 格）；
-# - 超 15 格的截断差值进 held_extra，只参与满仓判定不污染分色缺口。
-
+# 四色列表是原始持码，顶部计量条已经扣除了冲突色，不能用来还原配额。
 _CODE_SKILL_COLORS = {"インパクト": "impact", "ラッシュ": "rush",
                       "セーフ": "safe", "リスク": "risk"}
-_CODE_PIP_LIT = 60.0   # 格心 5×5 均值最大通道：点亮 ≥100 实测，未点亮 = 0
+_CODE_LIST = "/Popup_NetherAbyssCodeList(Clone)/Anim/"
+
+
+def _inventory_popup(tree):
+    return next((n for n, on in _walk_active_tree(tree)
+                 if on and n["name"] == "Popup_NetherAbyssCodeList(Clone)"), None)
+
+
+def _inventory_tab(tree):
+    """返回激活页签序号和 {名称: 等级}，过滤列表的隐藏模板和左侧预览。"""
+    popup = _inventory_popup(tree)
+    if not popup:
+        return None
+    tab = None
+    levels = {}
+    for n, on in _walk_active(popup):
+        if not on:
+            continue
+        if re.fullmatch("Tab[1-4]", n["name"]) and any(
+                active and x["name"] == "Selected_Tab" for x, active in _walk_active(n)):
+            tab = int(n["name"][-1])
+        if n["name"] != "CellView(Clone)":
+            continue
+        for card in n.get("children", []):
+            name = next((x["text"] for label, active in _walk_active(card)
+                         if active and label["name"] == "AbyssCodeName"
+                         for x, visible in _walk_active(label)
+                         if visible and x["name"] in ("Text", "Text_Hap") and x.get("text")), None)
+            if name and not name.startswith(("アビスコード名", "ハプニングコード名")):
+                levels[name] = max(1, min(3, _code_level(card)))
+    return (tab, levels) if tab else None
+
+
+_CODE_COUNT_NODES = {"ImpactCode": "impact", "RushCode": "rush",
+                     "ReduceCode": "safe", "IncreaseCode": "risk"}
+_CODE_PIP_LIT = 60.0
+
+
+def read_code_counts(tree):
+    """旧版结算的 H5 是计奖数量，第一页动画中的零为占位值。"""
+    if _button(tree, "/Scene_NetherResult/ButtonGroup/Skip/Button_Skip"):
+        return {}
+    counts = {}
+    for n in _walk_all(tree):
+        color = _CODE_COUNT_NODES.get(n["name"])
+        if not color or color in counts:
+            continue
+        for item, path in _walk_path(n):
+            if "/H5/" in path and item["name"] == "Value":
+                value = (item.get("text") or "").strip().replace(",", "")
+                if value.isdigit():
+                    counts[color] = int(value)
+                    break
+    return counts
+
+
+def _reconcile_classic_counts(tree, led, log):
+    if AbyssMode.for_ledger(led) is not AbyssMode.CLASSIC:
+        return
+    counts = read_code_counts(tree)
+    if not counts:
+        return
+    # 实测带回道具页显示蓝 7 红 6，归还前列表和账本均为蓝 5 红 4（9/47）。
+    # 只有总数与持码格数一致时才用计奖页补全未知颜色，不能把奖励加成算作持码。
+    if len(counts) == 4 and sum(counts.values()) == led.total_codes():
+        led.buffs = counts
+        led.held_extra = 0
+    log(f"[旧版结算] 计奖数量 {counts}，局内持码 {led.total_codes()}/{led.carry_cap}")
 
 
 def _pip_lit(frame, rect) -> bool:
@@ -1444,17 +1767,12 @@ def _pip_lit(frame, rect) -> bool:
 
 def _read_gauge_counts(frame, info) -> dict:
     """头部 Info_AbyssCode 四个 Skill 组件：按色系标签分组数点亮格。"""
-    def walk(n):
-        yield n
-        for c in n.get("children", []):
-            yield from walk(c)
-
     counts = {}
-    for sk in (n for n in walk(info) if n.get("name", "").startswith("Skill")):
-        label = next((x.get("text") or "" for x in walk(sk)
+    for sk in (n for n in _walk_node(info) if n.get("name", "").startswith("Skill")):
+        label = next((x.get("text") or "" for x in _walk_node(sk)
                       if x.get("name") == "Text" and (x.get("text") or "").strip()), "")
         color = next((c for p, c in _CODE_SKILL_COLORS.items() if label.startswith(p)), None)
-        pips = sorted((g["screen"] for g in walk(sk)
+        pips = sorted((g["screen"] for g in _walk_node(sk)
                        if g.get("name", "").startswith("ACGauge") and g.get("screen")),
                       key=lambda r: r[0])
         if color and pips:
@@ -1462,90 +1780,124 @@ def _read_gauge_counts(frame, info) -> dict:
     return counts
 
 
-def restore_held_codes(device, led: AbyssLedger, log=print) -> None:
-    """开局恢复持码数：开 アビスコード 浮层，头部计量条读四色持码 + N/M 校准总数与
-    上限。任何失败只告警不阻断（按 0 持码继续，等首次对账补齐）。"""
-    if _scene(device) != "Nether":
-        log("[恢复] 不在深渊地图，跳过持码恢复")
+def restore_held_codes(device, led: Ledger, log=print) -> None:
+    """旧版按计量条和总数恢复，刷新版按列表逐码读取等级。"""
+    mode = AbyssMode.for_ledger(led)
+    if led.floor == 0 and mode is AbyssMode.REFRESH:
         return
-    try:
-        popup = None
-        for _ in range(3):
-            tree = device.ui_tree(max_nodes=30000)
-            popup = next((n for n in _walk_all(tree)
-                          if n["name"].startswith("Popup_NetherAbyssCodeList")
-                          and any(x.get("name") == "Info_AbyssCode"
-                                  for x, _ in _walk_path(n))), None)
-            if popup is not None:
-                break
-            btn = next((n for n in _walk_all(tree)
-                        if n["name"] == "Button_AbyssCode" and "button" in n), None)
-            if btn is None:
-                raise RuntimeError("地图上未找到 アビスコード 按钮")
-            device.click_by_path(btn["button"]["path"])
-            time.sleep(2.0)
-        if popup is None:
-            raise RuntimeError("アビスコード 浮层未挂出")
-        frame = device.screenshot()
-        info = next(x for x, _ in _walk_path(popup) if x.get("name") == "Info_AbyssCode")
-        counts = _read_gauge_counts(frame, info)
-        if not counts:
-            raise RuntimeError("头部计量条未读到任何色系")
-        m = re.search(r"(\d+)\s*/\s*(\d+)",
-                      " ".join((x.get("text") or "") for x, _ in _walk_path(popup)))
-        total = int(m.group(1)) if m else None
-        cap = int(m.group(2)) if m else None
-        led.buffs = dict(counts)
-        led.held_extra = max(0, (total or 0) - sum(counts.values()))
-        if cap:
-            led.carry_cap = cap
-        log(f"[恢复] 持码: {counts} 总 {total if total is not None else '？'}"
-            f"/{cap or led.carry_cap} 未定位余量 {led.held_extra}")
-        device.click_by_path(_popup_btn(popup, "Anim/Button_Close"))
-        for _ in range(4):
-            time.sleep(0.8)
-            tree = device.ui_tree(max_nodes=20000)
-            if not any(n["name"].startswith("Popup_NetherAbyssCodeList")
-                       for n in _walk_all(tree)):
-                return
-        log("  [恢复] 浮层未退场，留给排空逻辑兜底")
-    except Exception as e:
-        log(f"  [恢复] 持码数恢复失败（{e.__class__.__name__}: {e}），按 0 持码继续")
-
-
-def _wait_map_stable(device, led: AbyssLedger | None = None, brain=None, log=print) -> None:
-    """过渡动画期读数会跳（甚至 999999999 占位），连续两次 HUD 层数一致才算稳；
-    若长时间停在非地图场景，用结算步进拉回（结算期间弹出的代码弹窗也在此处理）。"""
-    from .abyss_ui import read_hud
-    last = None
-    stuck = 0
-    for _ in range(16):
-        scene = _scene(device)
-        if scene != "Nether":
-            stuck += 1
-            if stuck >= 3:
-                _result_step(device, led, brain, log=log)
-                stuck = 0
-            time.sleep(1.5)
-            last = None
-            continue
-        stuck = 0
-        try:
-            hud = read_hud(device)
-        except Exception:
-            time.sleep(1.5)
-            last = None
-            continue
-        if last is not None and hud.get("floor") == last.get("floor"):
+    tree = device.ui_tree(max_nodes=30000)
+    _check_map_mode(tree, mode)
+    if _overlay_popup_open(tree) and not (_gate_present(tree) or _inventory_popup(tree)):
+        return
+    if not _inventory_popup(tree):
+        path = _button(tree, "/Button_AbyssCode")
+        if not path:
+            log("[恢复] 未找到持码入口")
             return
-        last = hud
-        time.sleep(1.5)
+        device.click_by_path(path)
+    def classic_info(t):
+        popup = _inventory_popup(t)
+        if popup:
+            return next((n for n, visible in _walk_active(popup)
+                         if visible and n["name"] == "Info_AbyssCode"), None)
+
+    classic = mode is AbyssMode.CLASSIC
+    tree = _ready_tree(device, classic_info if classic else _inventory_tab, "持码列表", quiet=0.5)
+    try:
+        if classic:
+            try:
+                led.buffs = _read_gauge_counts(device.screenshot(), classic_info(tree))
+            except Exception as exc:
+                log(f"[旧版恢复] 计量条截图失败（{type(exc).__name__}），仅校准总数")
+            _sync_slots(_inventory_popup(tree), led)
+            log(f"[旧版恢复] 持码 {led.total_codes()}/{led.carry_cap}，各色 {led.buffs}")
+            return
+        _sync_slots(_inventory_popup(tree), led)
+        levels, counts = {}, {}
+        first, _ = _inventory_tab(tree)
+        for tab in [first] + [i for i in range(1, 5) if i != first]:
+            if tab != first:
+                path = _button(tree, _CODE_LIST + f"CodeList/Right/Tab/Tab{tab}/Button_Tab")
+                if not path:
+                    continue
+                device.click_by_path(path)
+
+                def selected(t):
+                    current = _inventory_tab(t)
+                    return current if current and current[0] == tab else None
+
+                tree = _ready_tree(device, selected, "持码页签", quiet=0.4)
+            _, items = _inventory_tab(tree)
+            color = tuple(_CODE_SKILL_COLORS.values())[tab - 1]
+            counts[color] = sum(items.values())
+            CODE_COLORS.update(dict.fromkeys(items, color))
+            levels.update(items)
+            if led.slots is not None and len(levels) >= led.slots:
+                break
+        led.buffs, led.levels = counts, levels
+        log(f"[恢复] 持码 {led.total_codes()}/{led.carry_cap}，已读 {len(levels)} 种，各色总等级 {counts}")
+    finally:
+        path = _button(device.ui_tree(max_nodes=30000), _CODE_LIST + "Button_Close")
+        if path:
+            device.click_by_path(path)
+        _ready_tree(device, lambda t: not _inventory_popup(t), "持码列表关闭")
+
+
+def _locked_treasure(tree):
+    """旧版关闭未开的宝箱后仅剩当前房可点。绝不重进普通房或点穿浮层。"""
+    if (_map_mode(tree) is not AbyssMode.CLASSIC or _overlay_popup_open(tree)
+            or _overlay_present(tree) or _gate_present(tree) or _code_popup_present(tree)):
+        return None
+    paths = [n["button"]["path"] for n, on in _walk_active_tree(tree)
+             if on and n.get("button", {}).get("interactable") and "MapFloor_" in n["button"]["path"]]
+    if len(paths) == 1 and "/Back/MapFloor_Single_Treasure(Clone)/" in paths[0]:
+        return paths[0]
+
+
+def _wait_map_stable(device, led: Ledger | None = None, brain=None, log=print) -> dict:
+    """以同一帧的 HUD、转场和弹窗状态判稳，过滤动画占位值。"""
+    mode = AbyssMode.for_ledger(led) if led is not None else None
+    locked_since = None
+
+    def ready(t):
+        nonlocal locked_since
+        if _settled_floor(t):
+            return ("settled", _settled_floor(t))
+        if _code_popup_present(t):
+            return "code"
+        if _overlay_present(t):
+            return "overlay"
+        if mode:
+            _check_map_mode(t, mode)
+        hud = _map_ready(t, mode)
+        if not hud:
+            return None
+        if _gate_present(t) or _overlay_popup_open(t):
+            return (hud, tuple(n["name"] for n, on in _walk_active_tree(t)
+                               if on and n["name"].startswith("Popup_")))
+        if _unlocked(t):
+            return hud
+        # 仅给关掉宝箱后的锁图留出动画时间，正常房间无需等待。
+        if mode is AbyssMode.CLASSIC and _locked_treasure(t):
+            now = time.monotonic()
+            if locked_since is None:
+                locked_since = now
+            if now - locked_since >= 2:
+                return ("treasure", hud)
+        else:
+            locked_since = None
+
+    return _ready_tree(device, ready, "地图解锁或房间弹窗", timeout=35)
 
 
 def _overlay_present(tree) -> bool:
     """结算/事件结果类浮层（会挡住候选读取，须先排空）。"""
-    for n in _walk_all(tree):
+    for n, on in _walk_active_tree(tree):
+        if not on:
+            continue
         t = n.get("text") or ""
+        if n["name"].startswith("Popup_FullScreen_AbyssCodeReceived"):
+            return True
         if "確認して次へ" in t or "報酬獲得" in t or "QUEST CLEAR" in t \
                 or "アビスコードを獲得" in t:
             return True
@@ -1566,27 +1918,6 @@ def _press_recenter(device, log=print) -> None:
 # ---- 入场流（NetherTop → 深渊地图，实测 2026-08-30） --------------------------------
 
 
-def _tap_text(device, keyword: str, log=print, tree: dict | None = None,
-              tries: int = 3) -> bool:
-    for _ in range(tries):
-        t = tree or device.ui_tree(max_nodes=30000)
-        if _click_text_center(device, t, keyword, log=log):
-            return True
-        time.sleep(1.5)
-        tree = None
-    return False
-
-
-# ---- 地点选择页：检查点列表（EnhancedScroller，深层格子被视口裁掉） -------------------
-# 2026-10-28 修复：列表只为「视口内 + 少量缓冲」的格子建节点——打开页面时只有
-# 10F..70F（70F 还被视口下沿裁掉一半），80F 根本不在 UI 树里，旧实现直接按文本找
-# 「80F」必然报 RuntimeError「地点选择页未找到检查点 80F」。现按视口滚动补读：
-# 目标格不存在/被裁 → 在 ScrollerV 里往上拖一屏（内容上移=往下滚）→ 重读，目标格
-# 中心进入视口后射线点击，最后用卡片副标题「{N}Fからゲームを開始する」核验。
-
-_STAGE_CELL_RE = re.compile(r"^\d+F$")
-
-
 def _walk_active(node, inherited: bool = True):
     """(node, activeInHierarchy)：桥导出的 active 只是 activeSelf，祖先关掉也算不可见。"""
     act = inherited and bool(node.get("active", True))
@@ -1598,6 +1929,10 @@ def _walk_active(node, inherited: bool = True):
 def _walk_active_tree(tree):
     for c in tree.get("canvases", []):
         yield from _walk_active(c)
+
+
+# 仅旧版使用检查点。
+_STAGE_CELL_RE = re.compile(r"^\d+F$")
 
 
 def _stage_scroller(tree):
@@ -1649,11 +1984,23 @@ def _drag_stage_list(device, vp, log=print, down: bool = True) -> None:
     log("  [检查点] 列表" + ("下滑一屏" if down else "上滑一屏"))
 
 
+def _checkpoint_caption(tree, floor: int) -> bool:
+    # 带数字边界，不能把 110F 当成 10F。
+    return any(on and re.search(rf"(?<!\d){floor}Fからゲームを", n.get("text") or "")
+               for n, on in _walk_active_tree(tree))
+
+
 def _checkpoint_picked(tree, floor: int) -> bool:
-    """卡片副标题核验：选中后变成「{floor}Fからゲームを開始する」。"""
-    kw = f"{floor}Fからゲームを"
-    return any(act and kw in (n.get("text") or "")
-               for n, act in _walk_active_tree(tree))
+    """初始副标题就有 10F，必须同时确认所选卡片和层数。"""
+    kind = "Start" if floor == 1 else "CheckPoint"
+    for c in tree.get("canvases", []):
+        for n, path in _walk_path(c):
+            if path.endswith(f"/Layout_Checkpoint/{kind}/Button/RootUI/Selected"):
+                if not n.get("active", True):
+                    return False
+                if floor == 1:
+                    return True
+    return floor != 1 and _checkpoint_caption(tree, floor)
 
 
 def _stage_missing_msg(cells, floor: int, why: str) -> str:
@@ -1688,8 +2035,23 @@ def _select_checkpoint(device, floor: int, log=print, wait_s: float = 12.0,
     根本不在树里。这里「找格子 → 被裁/不存在就在视口里往上拖一屏 → 重读」，目标格
     中心进入视口后射线点击，并用卡片副标题核验确实选中（点歪/点到别的层能发现）。
     """
+    if floor == 1:
+        start = "/PartyNether/Box/Layout_Checkpoint/Start/Button"
+        tree = _ready_tree(device, lambda t: _button(t, start), "旧版起点")
+        if not _checkpoint_picked(tree, floor):
+            device.click_by_path(_button(tree, start))
+        _ready_tree(device, lambda t: _checkpoint_picked(t, floor), "旧版起点选中")
+        log("  [旧版] 已选择起点")
+        return
     kw = f"{floor}F"
     tree = device.ui_tree(max_nodes=30000)
+    # 默认 10F 已在列表内高亮，再点同一格没有事件。需点外侧卡片使选中状态生效。
+    card = _button(tree, "/PartyNether/Box/Layout_Checkpoint/CheckPoint/Button")
+    if card and _checkpoint_caption(tree, floor) and not _checkpoint_picked(tree, floor):
+        device.click_by_path(card)
+        _ready_tree(device, lambda t: _checkpoint_picked(t, floor), "旧版检查点选中")
+        log(f"  [旧版] 已选择检查点 {kw}")
+        return
     deadline = time.time() + wait_s
     card_clicked = False
     while True:
@@ -1702,7 +2064,7 @@ def _select_checkpoint(device, floor: int, log=print, wait_s: float = 12.0,
             # 检查点卡片未激活时列表不建节点：点一下卡片再等
             card = next((n for n, ok in _walk_active_tree(tree) if ok and
                          (n.get("button") or {}).get("path", "").endswith(
-                             "/Layout/CheckPoint/Button")), None)
+                             ("/Layout/CheckPoint/Button", "/Layout_Checkpoint/CheckPoint/Button"))), None)
             if card is not None:
                 device.click_by_path(card["button"]["path"])
                 card_clicked = True
@@ -1758,74 +2120,178 @@ def _select_checkpoint(device, floor: int, log=print, wait_s: float = 12.0,
         vp = vp_node["screen"]
 
 
-def enter_run(device, start_floor: int, log=print) -> None:
-    """从 NetherTop 入口一路点到深渊地图；已在地图（Nether）中则跳过。"""
-    time.sleep(1.5)
+_START_SUFFIX = "/Button_GateStart/Button_Start"
+_START = "/" + AbyssMode.REFRESH.top + _START_SUFFIX
+_OTHER_SUFFIX = "/NetherMenu/Button_OtherNether"
+_DIFFICULTY = "/PartyNether/Box/Frame/Button_Confirm"
+_DEPLOY = "/PartyTop/ButtonR/ButtonSet2/Button_Confirm"
+_SKIP = "/Popup_Confirm_NetherSkip(Clone)/Box/Contents/Popup_ButtonSet3/Button_Cancel"
+_CONFIRM = "(Clone)/Box/Contents/Button_Group/Popup_ButtonSet2/Button_Confirm"
+_USE = "/Popup_Confirm_NetherChallenge" + _CONFIRM
+_PARTY = "/Popup_Confirm_NetherParty" + _CONFIRM
+
+
+def _entry_click(device, suffix, label, log, check=None):
+    tree = _ready_tree(device, lambda t: _button(t, suffix), label)
+    if check:
+        check(tree)
+    log(f"[入场] {label}")
+    device.click_by_path(_button(tree, suffix))
+    time.sleep(PACING)
+
+
+def _require_single(tree):
+    values = _multipliers(tree)
+    if not values or any(m != "1" for m in values):
+        raise AbyssStop(f"无法确认 1 倍消耗（{values}），未使用入场券")
+
+
+def _difficulty_one(tree):
+    if not any(on and n["name"] == "TextTitle" and n.get("text") == "難易度：1"
+               for n, on in _walk_active_tree(tree)):
+        raise AbyssStop("未识别到难度 1，请人工检查")
+
+
+def _use_ticket(device, log):
+    tree = _ready_tree(device, lambda t: _button(t, _SKIP) or _button(t, _USE),
+                       "跳过或倍率确认")
+    if _button(tree, _SKIP):
+        device.click_by_path(_button(tree, _SKIP))
+        log("  不跳过")
+        time.sleep(PACING)
+    _entry_click(device, _USE, "使用 1 倍入场券", log, _require_single)
+
+
+def _entry_mode(tree):
+    """入口按钮有相同的尾部路径，必须全段匹配当前激活的 Scene_NetherTop 或 Top2。"""
+    if tree.get("scene") != "NetherTop" or _overlay_popup_open(tree):
+        return None
+    visible = [m for m in AbyssMode if _button(tree, "/" + m.top + _START_SUFFIX)]
+    return visible[0] if len(visible) == 1 else None
+
+
+def select_entry(device, mode: AbyssMode, log=print):
+    """只切换两版入口，不点击「探索開始」。返回独立核验过的入口树。"""
+    mode = AbyssMode(mode)
+    tree = _ready_tree(device, _entry_mode, "深渊入口")
+    current = _entry_mode(tree)
+    if current is mode:
+        return tree
+    switch = _button(tree, "/" + current.top + _OTHER_SUFFIX)
+    if not switch:
+        raise AbyssStop(f"无法从{current.label}切换到{mode.label}，未入场")
+    log(f"[切换] {current.label} → {mode.label}")
+    device.click_by_path(switch)
+    return _ready_tree(device, lambda t: _entry_mode(t) is mode, mode.label + "入口")
+
+
+def _entry_equipment_notice(tree):
+    """探索开始后游戏可能先展示自动分解结果。只允许关闭已经发奖的通知。"""
+    popups = [n for n, on in _walk_active_tree(tree)
+              if on and n["name"].startswith("Popup_") and n["name"].endswith("(Clone)")]
+    if not popups:
+        return None
+    if any(on and (n.get("text") or "").strip() in ("分解する", "确认分解", "確定分解")
+           for popup in popups for n, on in _walk_active(popup)):
+        raise AbyssStop("装备分解需要确认，未点击分解，请在游戏内检查")
+    if not any(n["name"] == "Popup_MileageResult(Clone)" for n in popups):
+        return None
+    text = " ".join(n.get("text") or "" for n, on in _walk_active(popups[-1]) if on)
+    count = re.search(r"([\d,]+)個の装備を分解して", text)
+    close = _button(tree, "/Popup_MileageResult(Clone)/Box/Popup_Close")
+    if len(popups) == 1 and count and "自動分解しました" in text and close:
+        return close, count[1]
+    raise AbyssStop("装备分解结果页内容待核对，请先在游戏内查看")
+
+
+def _wait_after_start(device, mode, log):
+    def ready(t, *, closed=False):
+        notice = _entry_equipment_notice(t)
+        if notice:
+            return None if closed else notice
+        return _stage_scroller(t) is not None if mode is AbyssMode.CLASSIC else _button(t, _DIFFICULTY)
+
+    label = "旧版地点选择" if mode is AbyssMode.CLASSIC else "难度选择"
+    tree = _ready_tree(device, ready, label)
+    notice = _entry_equipment_notice(tree)
+    if notice:
+        close, count = notice
+        log(f"[入场] 游戏提示装备已满，已自动分解 {count} 件。关闭分解结果页")
+        device.click_by_path(close)
+        tree = _ready_tree(device, lambda t: ready(t, closed=True), label)
+    return tree
+
+
+def enter_run(device, start_floor: int = 1, log=print, *, mode=AbyssMode.REFRESH) -> dict:
+    """按指定版本进入，已在地图时只接手匹配的进度。入场前完成版本、起点和倍率检查。"""
+    mode = AbyssMode(mode)
     scene = _scene(device)
     if scene == "Nether":
-        log("[入场] 已在深渊地图中，跳过入场")
-        return
+        tree = _ready_tree(device, lambda t: _map_mode(t) and _map_ready(t), "深渊地图版本")
+        _check_map_mode(tree, mode, required=True)
+        log(f"[入场] 已在{mode.label}地图，继续当前进度")
+        # 在续行已扣券、仍有安全箱的状态接手，须等寄送完成后再打开持码列表。
+        if _button(tree, _SEND_BUTTONS + "Button_Cancel"):
+            tree = _finish_continuation(device, mode, tree, log)
+        return tree
     if scene != "NetherTop":
-        raise RuntimeError(f"请先把游戏停在深渊入口页（NetherTop），当前场景: {scene or '未知'}")
-    device.click_by_path(
-        "/NetherTop/UICanvas/RootUI/UIGroup/Scene_NetherTop/Button_GateStart/Button_Start")
-    log("[入场] 探索開始")
-    time.sleep(2.0)
-    # 地点选择：选目标层检查点（80F 等深层在 ScrollerV 视口外，自动下滑）→ 確定
-    _select_checkpoint(device, start_floor, log=log)
-    time.sleep(0.6)
-    if not _tap_text(device, "確定", log=log):
-        raise RuntimeError("地点选择页未找到 確定")
-    log(f"[入场] 检查点 {start_floor}F 確定")
-    time.sleep(2.0)
-    # 编成页一到就可能先弹 スキップ確認（2026-09，挡住出撃按钮）：先 行わない 再 出撃
-    _skip_confirm_decline(device, log=log)
-    # 编成页：出撃
-    if not _tap_text(device, "出撃", log=log):
-        raise RuntimeError("编成页未找到 出撃")
-    log("[入场] 出撃")
-    time.sleep(2.0)
-    # スキップ確認弹窗（2026-09 新增，倍率弹窗之前）：固定 行わない（不跳过）
-    if _skip_confirm_decline(device, log=log):
-        time.sleep(2.0)
-    # ゲットキー消費弹窗：核验 1 倍 → 使用
-    tree = device.ui_tree(max_nodes=30000)
-    mults = _multipliers(tree)
-    if mults and any(m != "1" for m in mults):
-        raise RuntimeError(f"倍率非 1 倍: {mults}——需人工核验")
-    if not _tap_text(device, "使用", log=log):
-        raise RuntimeError("倍率弹窗未找到 使用")
-    log("[入场] 倍率 1 倍 使用")
-    time.sleep(2.0)
-    # 編成確認弹窗（仅入场流有，续行流无）：深淵内では編成の変更ができません → 挑む；
-    # 入场到此直进地图，没有安全箱环节（用户确认 2026-09-01，安全箱只在续行流）
-    if _party_confirm_challenge(device, log=log):
-        time.sleep(2.0)
-    time.sleep(2.0)   # 入渊转场
+        raise AbyssStop(f"请先停在深渊入口或地图，当前场景 {scene}")
+    if _settled_floor(device.ui_tree(max_nodes=30000)):
+        raise AbyssStop("正在显示上局奖励，请先返回深渊入口")
+    if mode is AbyssMode.CLASSIC and start_floor not in mode.planner.CHECKPOINTS:
+        raise AbyssStop("旧版起点为 1，检查点为 10 到 100 的整十层")
+    tree = select_entry(device, mode, log)
+    log(f"[入场] {mode.label} 探索開始")
+    device.click_by_path(_button(tree, "/" + mode.top + _START_SUFFIX))
+    tree = _wait_after_start(device, mode, log)
+    if mode is AbyssMode.CLASSIC:
+        _select_checkpoint(device, start_floor, log)
+        tree = _ready_tree(device, lambda t: _checkpoint_picked(t, start_floor) and _button(t, _DIFFICULTY),
+                           "旧版地点确认")
+        device.click_by_path(_button(tree, _DIFFICULTY))
+    else:
+        _difficulty_one(tree)
+        log("[入场] 难度 1 · 从第 1 层开始")
+        device.click_by_path(_button(tree, _DIFFICULTY))
+        time.sleep(PACING)
+
+    # 旧版有时在出击前就先弹跳过确认，不能点穿到下层。
+    tree = _ready_tree(device, lambda t: _button(t, _SKIP) or _button(t, _DEPLOY), "编队")
+    if _button(tree, _SKIP):
+        device.click_by_path(_button(tree, _SKIP))
+        log("  不跳过")
+        tree = _ready_tree(device, lambda t: not _overlay_popup_open(t) and _button(t, _DEPLOY),
+                           "返回编队")
+    log("[入场] 以当前编队出击")
+    device.click_by_path(_button(tree, _DEPLOY))
+    _use_ticket(device, log)
+    tree = _ready_tree(device, lambda t: _button(t, _PARTY) or _map_ready(t, mode), "编队确认或地图")
+    if _button(tree, _PARTY):
+        _require_single(tree)
+        log("[入场] 确认编队")
+        device.click_by_path(_button(tree, _PARTY))
+    tree = _ready_tree(device, lambda t: _map_ready(t, mode), "进入深渊地图", timeout=45)
+    _check_map_mode(tree, mode)
+    return tree
 
 
-def _party_confirm_challenge(device, log=print, tries: int = 6) -> bool:
-    """編成確認弹窗（入场流专属，チケット使用之后；续行流无此步，此前代码漏处理）：
-    深淵内では編成の変更ができません → 固定 挑む（Button_Confirm，キャンセル会取消入场）。
-    弹窗内嵌 ゲートキー消費効果 预览，点前再核验一次 1 倍。不在场返回 False。"""
-    for _ in range(tries):
-        tree = device.ui_tree(max_nodes=30000)
-        btn = next((n["button"]["path"] for n in _walk_all(tree)
-                    if "button" in n
-                    and "Popup_Confirm_NetherParty" in n["button"]["path"]
-                    and n["button"]["path"].endswith("Button_Confirm")), None)
-        if btn is not None:
-            mults = _multipliers(tree)
-            if any(m != "1" for m in mults):
-                raise RuntimeError(f"編成確認弹窗倍率非 1 倍（{mults}）——需人工核验")
-            device.click_by_path(btn)
-            log("  編成確認 → 挑む（以当前编成入渊）")
-            return True
-        if any("編成の変更ができません" in (n.get("text") or "") for n in _walk_all(tree)):
-            time.sleep(1.0)   # 正文已挂出、按钮树未就绪（入场动画）：等一拍重读
-            continue
-        return False
-    raise RuntimeError("編成確認弹窗可见但始终没等到 挑む 按钮")
+def prepare_run(device, mode: AbyssMode, start_floor, target, quota, carry_cap=None, log=print):
+    """GUI 与 CLI 共用。入场版本、账本和后续策略由同一个选择决定。"""
+    mode = AbyssMode(mode)
+    try:
+        mode.validate(start_floor, target)
+    except ValueError as exc:
+        raise AbyssStop(str(exc)) from exc
+    if mode is AbyssMode.CLASSIC and 1 < start_floor == target and _scene(device) == "NetherTop":
+        raise AbyssStop(f"从 {start_floor} 层检查点开始将进入下一层，请提高目标或调低检查点")
+    tree = enter_run(device, start_floor, log, mode=mode)
+    hud = hud_from_tree(tree)
+    log(f"[{mode.label}] HUD {hud}")
+    led = mode.planner.AbyssLedger(**hud, quota=quota, target_floor=target)
+    if carry_cap is not None:
+        led.carry_cap = carry_cap
+    restore_held_codes(device, led, log=log)
+    return led
 
 
 def _llm_rescue(device, brain, situation: str, log=print, max_rounds: int = 4) -> bool:
@@ -1877,7 +2343,8 @@ def _llm_rescue(device, brain, situation: str, log=print, max_rounds: int = 4) -
         try:
             if action == "click_path":
                 if any(k in path for k in ("PullOut", "Retreat", "TutorialFocus",
-                                           "Mask", "FrameButton")):
+                                           "Mask", "FrameButton", "NetherShop", "NetherChallenge",
+                                           "ExploreContinue", "NetherParty", "NetherSkip")):
                     raise RuntimeError(f"模型选了禁区按钮 {path}")
                 device.click_by_path(path)
                 if "Popup_" in path and popup_click is None:
@@ -1905,72 +2372,133 @@ def _llm_rescue(device, brain, situation: str, log=print, max_rounds: int = 4) -
     return False
 
 
-def run_to_floor(device, led: AbyssLedger, brain=None, log=print,
-                 max_rooms: int = 6, settle_mode: str = "settle") -> dict:
+def _choose_room(device, cands, led: Ledger, log=print) -> Candidate:
+    """归位、横移后按新的坐标重算，避免最优路线在屏外时只剩眼前的精英可选。"""
+    mode = AbyssMode.for_ledger(led)
+    for attempt in range(3):
+        if not cands:
+            raise AbyssStop("移动镜头后未读到候选房间")
+        if mode is AbyssMode.CLASSIC:
+            # 旧版仍在归位后重选可见房。
+            visible = [c for c in cands if c.visible] if attempt else []
+            room = mode.planner.pick_room(visible or cands, led)
+            if room.visible or attempt:
+                return room
+        else:
+            room, route = mode.planner.plan_route(cands, led)
+            if room.visible:
+                if route[-1] == "boss":
+                    shops = [f"{i}F" for i, kind in enumerate(route, led.floor + 1) if kind == "shop"]
+                    log(f"  至 {led.floor + len(route)}F 预计普通战斗 {route.count('battle')}，"
+                        f"事件 {route.count('event')}，精英 {route.count('elite')}，商店 {', '.join(shops) or '无'}")
+                return room
+        if attempt == 0:
+            log(f"  最优 {room.type} 在屏外，归位后重新读图")
+            _press_recenter(device, log=log)
+        elif attempt == 1:
+            # 同名房按钮路径可完全相同，横移到可见后再用射线点击。
+            dx = 400 if room.x < VIEW_W // 2 else -400
+            device.swipe(640, 380, 640 + dx, 380, duration_ms=400)
+            _ready_tree(device, lambda t: _unlocked(t) and tuple(
+                tuple(n.get("screen") or ()) for n, on in _walk_active_tree(t)
+                if on and n["name"].startswith("MapFloor_")), "地图横移")
+        else:
+            raise AbyssStop("最优路线仍在屏外，请移动地图后继续")
+        cands = read_candidates(device, current_floor=led.floor, log=log)
+
+
+def run_to_floor(device, led: Ledger, brain=None, log=print,
+                 max_rooms: int = FINAL_FLOOR, settle_mode: str = "settle", *,
+                 battle_strategy: StrategySource = BattleStrategy.AUTO) -> dict:
     """监督式主循环：推进房间直到 max_rooms 或到达 target_floor 的续行点结算。
     settle_mode="takeover" 时到层不帰還，停在续行界面等人工接管（status=takeover）。"""
-    from .abyss_ui import read_candidates
-    rooms = 0
-    while rooms < max_rooms:
-        _wait_map_stable(device, led=led, brain=brain, log=log)
-        # 2) 续行界面（boss 层打完后出现；文本在截断线外，须 30000 全量）
-        tree = device.ui_tree(max_nodes=30000)
+    mode = AbyssMode.for_ledger(led)
+    rules = mode.planner
+    rooms = pending = 0
+    while True:
+        tree = _wait_map_stable(device, led=led, brain=brain, log=log)
+        _check_map_mode(tree, mode)
+        settled = _settled_floor(tree)
+        if settled:
+            if settled > mode.max_floor:
+                raise AbyssStop("结算层数与所选版本不符")
+            led.floor = settled
+            _reconcile_classic_counts(tree, led, log)
+            status = "settled" if rules.ticket_decision(led) == "settle" else "ended_early"
+            return {"status": status, "floor": led.floor, "rooms": rooms}
+        loss = _loss_prompt(tree)
+        if loss:
+            reconcile(device, led, log=log, tree=tree)
+            message = ("请在游戏内决定是否使用「ロストシグナル」保住物品" if loss == "insurance"
+                       else "已停在战败提示，请在游戏内查看结算")
+            log(f"  {led.floor}F 战败，{message}")
+            return {"status": loss, "floor": led.floor, "rooms": rooms}
+        pending += 1
+        if pending > 16:
+            raise AbyssStop("连续处理弹窗仍未解锁地图")
+        if _overlay_present(tree) or _code_popup_present(tree):
+            _result_step(device, led, brain, log=log, tree=tree)
+            time.sleep(PACING)
+            continue
         if _gate_present(tree):
-            settle = led.floor >= led.target_floor
+            reconcile(device, led, log=log, tree=tree)
+            led.floor = _gate_floor(tree, mode)
+            settle = rules.ticket_decision(led) == "settle"
+            if not settle and rooms >= max_rooms:
+                return {"status": "rooms_exhausted", "floor": led.floor, "rooms": rooms}
             if settle and settle_mode == "takeover":
                 log(f"  续行界面：已到目标层 {led.floor}F——按设定停在续行界面，等人工接管")
                 return {"status": "takeover", "floor": led.floor, "rooms": rooms}
             log(f"  续行界面：{'帰還结算' if settle else '买票续行'}")
             boss_floor_continue(device, led, settle=settle, log=log)
             if settle:
-                reconcile_code_counts(device, led, log=log)   # 结算屏各色代码数对账
                 return {"status": "settled", "floor": led.floor, "rooms": rooms}
-            time.sleep(2.0)
             continue
-        # 2.5) 遗留结算/事件结果浮层 + 代码弹窗（挡候选，先排空）
-        if _overlay_present(tree) or _code_popup_present(tree):
-            _result_step(device, led, brain, log=log, tree=tree)
-            time.sleep(1.5)
+        reconcile(device, led, log=log, tree=tree)
+        # 从暂停中的房间恢复时只处理该房弹窗，绝不点穿未知覆盖层。
+        if _event_overlay_present(tree):
+            _resolve_event(device, led, brain, log=log, battle_strategy=battle_strategy)
             continue
-        # 3) 对账 + 候选（事件结算后房间解锁有延迟；无 MapCanvas=过渡期，重试）
-        reconcile(device, led, log=log)
-        cands = []
-        for _ in range(4):
-            try:
-                cands = read_candidates(device, current_floor=led.floor, log=log)
-            except RuntimeError as e:
-                log(f"  [read] {e}")
-                cands = []
-            if cands:
-                break
-            # 空读兜底：遗留弹窗（代码弹窗/结算浮层/事件覆盖层）会挡住候选读取
-            tree = device.ui_tree(max_nodes=30000)
-            if _code_popup_present(tree) or _overlay_present(tree):
-                log("  [兜底] 地图被遗留弹窗遮挡，排空后重读")
-                _result_step(device, led, brain, log=log, tree=tree)
-            elif _event_overlay_present(tree):
-                log("  [兜底] 事件覆盖层遗留，重新处理")
-                _resolve_event(device, led, brain, log=log)
-            elif _reopen_locked_room(device, led, brain, tree, log=log):
-                log("  [兜底] 当前房未完成导致锁图，已重进解决")
-            time.sleep(3.0)
+        if _overlay_popup_open(tree):
+            if _button(tree, _SEND_BUTTONS + "Button_Cancel"):
+                _finish_continuation(device, mode, tree, log)
+                continue
+            if _shop_confirm_btn(tree):
+                raise AbyssStop("已有购买确认弹窗，请先人工处理")
+            if _collect_treasure_options(tree)[0]:
+                _open_treasure(device, led, brain, log=log)
+                continue
+            if _collect_shop_offers(tree)[0]:
+                _resolve_shop(device, led, brain, log=log)
+                continue
+            raise AbyssStop("地图存在未识别的弹窗，请人工检查")
+        if mode is AbyssMode.CLASSIC and not _unlocked(tree):
+            path = _locked_treasure(tree)
+            if path:
+                log("  [旧版] 宝箱尚未开启，重新打开当前房")
+                device.click_by_path(path)
+                _ready_tree(device, lambda t: _collect_treasure_options(t)[0] or _unlocked(t),
+                            "宝箱重新打开")
+                continue
+        if led.floor >= mode.return_floor(led.target_floor):
+            # 即使续行弹窗延迟出现、被手动关闭或从过层地图恢复，也不能再走下一层。
+            log(f"  已达到目标层 {led.floor}F，当前无续行页，停止进房")
+            return {"status": "target_reached", "floor": led.floor, "rooms": rooms}
+        if rooms >= max_rooms:
+            return {"status": "rooms_exhausted", "floor": led.floor, "rooms": rooms}
+        cands = read_candidates(device, current_floor=led.floor, log=log)
         if not cands:
-            return {"status": "no_candidates", "floor": led.floor, "rooms": rooms}
-        room = pick_room(cands, led)
-        if not room.visible:
-            # 屏外房 Invoke 可能无反应：歸位镜头后重选屏内最优
-            log(f"  最优 {room.type} 在屏外，現在地へ 归位后重选")
-            _press_recenter(device, log=log)
-            cands = read_candidates(device, current_floor=led.floor, log=log) or cands
-            vis = [c for c in cands if c.visible]
-            if vis:
-                room = pick_room(vis, led)
-        log(f"[{rooms + 1}] {led.floor}F 侵蚀{led.erosion} → {room.type} @ ({room.x},{room.y})")
+            continue  # 回到统一加载判断，重读延迟挂出的弹窗和地图
+        pending = 0
+        room = _choose_room(device, cands, led, log)
+        if room.type == "unknown":
+            raise AbyssStop("无法识别候选房型，未进房")
+        log(f"[{rooms + 1}] 进入 {led.floor + 1}F 侵蚀{led.erosion} 币{led.coins} 钥匙{led.keys} → {room.type} @ ({room.x},{room.y})")
         try:
             enter_room(device, room, log=log)
-            resolve_room(device, room, led, brain, log=log)
+            resolve_room(device, room, led, brain, log=log, battle_strategy=battle_strategy)
         except Exception as e:
-            if ZOMBIE_POPUP_MSG in str(e):
+            if isinstance(e, AbyssStop) or ZOMBIE_POPUP_MSG in str(e):
                 raise   # 输入已被僵尸弹窗锁死，自救点击全无效，直接停等人工
             try:
                 tree = device.ui_tree(max_nodes=30000)
@@ -1991,5 +2519,3 @@ def run_to_floor(device, led: AbyssLedger, brain=None, log=print,
             if not _llm_rescue(device, brain, f"进入/解决 {room.type} 房间", log=log):
                 raise
         rooms += 1
-        time.sleep(1.2)
-    return {"status": "rooms_exhausted", "floor": led.floor, "rooms": rooms}
