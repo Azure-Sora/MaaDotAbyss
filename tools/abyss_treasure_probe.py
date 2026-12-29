@@ -11,9 +11,8 @@ import sys
 import time
 from pathlib import Path
 
-import cv2
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from dotabyss_agent.control import save_frame
 from dotabyss_agent.abyss import _walk_node, _walk_all  # noqa: E402
 from dotabyss_agent.config import LOCAL_DIR
 from dotabyss_agent.device_bridge import BridgeDevice  # noqa: E402
@@ -27,7 +26,7 @@ def dump(device, tag: str, log=print) -> Path:
     base = DUMP / f"{time.strftime('%H%M%S')}_{tag}"
     base.with_suffix(".tree.json").write_text(
         json.dumps(tree, ensure_ascii=False, indent=1), encoding="utf-8")
-    cv2.imwrite(str(base.with_suffix(".png")), device.screenshot())
+    save_frame(device.screenshot(), base.with_suffix(".png"))
 
     popups = [n for n in _walk_all(tree) if n["name"].startswith("Popup_NetherTreasure")]
     log(f"== dump {base.name}  Popup_NetherTreasure×{len(popups)}")

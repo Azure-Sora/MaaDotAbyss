@@ -28,15 +28,12 @@ class CtlError(RuntimeError):
 
 
 def save_frame(img, path) -> str:
-    """BGR ndarray 存 PNG（imencode 走显式路径写，避开中文路径 imwrite 的坑）。"""
-    import cv2
+    """BGR ndarray 存 PNG，保留中文路径。"""
+    from .images import encode_png
 
-    ok, buf = cv2.imencode(".png", img)
-    if not ok:
-        raise RuntimeError("PNG 编码失败")
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_bytes(buf.tobytes())
+    p.write_bytes(encode_png(img))
     return str(p)
 
 

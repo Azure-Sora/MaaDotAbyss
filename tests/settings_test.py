@@ -7,7 +7,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -15,6 +14,7 @@ from dotabyss_agent import usage
 from dotabyss_agent.brain import Brain
 from dotabyss_agent.device_bridge import BridgeDevice, BridgeError
 from dotabyss_agent.engine import RunEngine
+from dotabyss_agent.images import decode_png, encode_png
 from dotabyss_agent.modelstore import ModelStore
 from dotabyss_agent.settings import Preferences, write_json
 
@@ -101,7 +101,7 @@ class SettingsTest(unittest.TestCase):
 
     def test_preview_reuses_recognition_frame_never_the_reverse(self):
         img = np.full((20, 20, 3), [13, 44, 200], np.uint8)
-        encoded = cv2.imencode(".png", img)[1].tobytes()
+        encoded = encode_png(img)
         device = BridgeDevice({"port": 0})
         with patch("dotabyss_agent.device_bridge.bridge_post_bytes", return_value=encoded) as request:
             original = device.screenshot()
@@ -110,7 +110,7 @@ class SettingsTest(unittest.TestCase):
             self.assertIsNot(device.screenshot(), original)
             self.assertEqual(request.call_count, 2)
         payload = Brain._image_part(original)["image_url"]["url"].split(",", 1)[1]
-        restored = cv2.imdecode(np.frombuffer(base64.b64decode(payload), np.uint8), cv2.IMREAD_COLOR)
+        restored = decode_png(base64.b64decode(payload))
         np.testing.assert_array_equal(img, restored)
 
 

@@ -1,0 +1,69 @@
+{
+  "Idle": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "next": ["ChestReceipt", "OpenChest"]
+  },
+  "OpenChest": {
+    "max_hit": 1,
+    "next": ["[JumpBack]EquipmentNotice", "[JumpBack]LevelUp", "ChestReceipt", "ChestCooldown"]
+  },
+  "ChestCooldown": {
+    "next": ["IdleDone"]
+  },
+  "ChestReceipt": {
+    "max_hit": 3,
+    "next": ["[JumpBack]EquipmentNotice", "[JumpBack]LevelUp", "IdleDone", "ChestReceipt"]
+  },
+  "IdleDone": {},
+
+  "Gifts": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "next": ["OpenGifts"]
+  },
+  "OpenGifts": {
+    "max_hit": 1,
+    "next": ["SelectLimited", "TakeGifts", "SelectPermanent"]
+  },
+  "SelectLimited": {
+    "max_hit": 1,
+    "next": ["TakeGifts", "SelectPermanent"]
+  },
+  "SelectPermanent": {
+    "max_hit": 1,
+    "next": ["TakeGifts", "CloseGifts"]
+  },
+  "TakeGifts": {
+    "max_hit": 10,
+    "next": ["[JumpBack]EquipmentNotice", "[JumpBack]LevelUp", "GiftReceipt"]
+  },
+  "GiftReceipt": {
+    "next": ["[JumpBack]EquipmentNotice", "[JumpBack]LevelUp", "TakeGifts", "SelectPermanent", "CloseGifts"]
+  },
+  "CloseGifts": {
+    "max_hit": 1,
+    "next": ["GiftsDone"]
+  },
+  "GiftsDone": {},
+
+  "Missions": {
+    "recognition": "DirectHit",
+    "action": "DoNothing",
+    "next": ["OpenMissions", "TakeMissions", "MissionsDone"]
+  },
+  "OpenMissions": {
+    "max_hit": 1,
+    "next": ["TakeMissions", "MissionsDone"]
+  },
+  "TakeMissions": {
+    "next": ["[JumpBack]EquipmentNotice", "[JumpBack]LevelUp", "MissionReceipt", "MissionsDone"]
+  },
+  "MissionReceipt": {
+    "next": ["[JumpBack]EquipmentNotice", "[JumpBack]LevelUp", "MissionReceipt", "TakeMissions", "MissionsDone"]
+  },
+  "MissionsDone": {},
+
+  "EquipmentNotice": {},
+  "LevelUp": {}
+}

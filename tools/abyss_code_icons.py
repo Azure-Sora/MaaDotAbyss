@@ -1,7 +1,7 @@
 """深渊代码主图标模板采集：图鉴（アビスコード図鑑）四色系 Tab 各裁一条纯净竖条。
 
 模板依据（docs/12 §14.11）：同色系所有代码的主图标完全相同，只有右下菱形（效果）
-与边框（稀有度）因码而异——每系一张模板即可代表全系，运行时 _match_code_color
+与边框（稀有度）因码而异——每系一张模板即可代表全系，运行时 CodeVision.match_code_color
 多尺度匹配定色，LLM 只兜底。裁片取图标方块左部竖条（避开内框与菱形）。
 
 用法：游戏停在 アビスコード図鑑 页（NetherTop → 探索 → アビスコード図鑑），
@@ -13,9 +13,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import cv2  # noqa: E402
-
+from dotabyss_agent.abyss_vision import gray_bgr  # noqa: E402
 from dotabyss_agent.device_bridge import BridgeDevice  # noqa: E402
+from dotabyss_agent.images import encode_png  # noqa: E402
 
 OUT_DIR = Path(__file__).resolve().parents[1] / "dotabyss_agent" / "assets" / "code_icons"
 TAB_TITLES = {"Tab1": ("impact", "インパクトコード"), "Tab2": ("rush", "ラッシュコード"),
@@ -87,8 +87,7 @@ def main() -> None:
         def strip_mean(n):
             x0, y0 = n["screen"][0], n["screen"][1]
             sx0, sy0, sx1, sy1 = STRIP
-            return float(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)[y0 + sy0:y0 + sy1,
-                                                               x0 + sx0:x0 + sx1].mean())
+            return float(gray_bgr(frame[y0 + sy0:y0 + sy1, x0 + sx0:x0 + sx1]).mean())
         cell = max(cells, key=strip_mean)
         if strip_mean(cell) < 60:
             raise SystemExit(f"{color}: 最亮卡裁条均值 {strip_mean(cell):.0f} 过暗（全是 ??? 未持有？）")
@@ -96,7 +95,7 @@ def main() -> None:
         sx0, sy0, sx1, sy1 = STRIP
         tpl = frame[y0 + sy0:y0 + sy1, x0 + sx0:x0 + sx1]
         out = OUT_DIR / f"{color}.png"
-        cv2.imwrite(str(out), tpl)
+        out.write_bytes(encode_png(tpl))
         print(f"{color} ← {title} cell@({x0},{y0}) strip {tpl.shape[1]}x{tpl.shape[0]} → {out}")
     print("完成。图鉴可能停在最后一个 Tab，无碍。")
 

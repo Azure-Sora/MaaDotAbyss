@@ -24,6 +24,7 @@ from dotabyss_agent import abyss, gui, modelstore, runner, telemetry, usage
 from abyss_refresh_test import map_frame
 from dotabyss_agent.abyss_ui import read_map
 from dotabyss_agent.abyss_modes import AbyssMode
+from dotabyss_agent.battle_plans import CRYSTALS, Condition
 from dotabyss_agent.control import EngineCommands
 from dotabyss_agent.desktop import Desktop
 from dotabyss_agent.engine import RunEngine
@@ -177,6 +178,9 @@ class WindowTest(unittest.TestCase):
         self.factory.assert_not_called()
 
     def test_art_and_compact_layout(self):
+        self.assertEqual(self.window.title(), "MaaDotAbyss")
+        brand = next(item for item in items(self.window.contentItem())
+                     if item.property("text") == self.window.title())
         # 图片来自本地，所有勾选行和策略在最小窗口都无需滚动。
         atlas = self.item("alicia-scenes")
         self.assertGreater(atlas.property("sourceSize").width(), 0)
@@ -184,6 +188,9 @@ class WindowTest(unittest.TestCase):
         for width, height in ((930, 600), (1120, 730), (1460, 900)):
             self.window.resize(width, height)
             self.settle()
+            self.assertFalse(brand.property("truncated"))
+            rail = self.item("nav-daily").parentItem().parentItem()
+            self.assertTrue(rail.boundingRect().contains(brand.mapRectToItem(rail, brand.boundingRect())))
             bottom = 0
             for key in IDS:
                 row = self.item("task-" + key)
@@ -259,6 +266,8 @@ class WindowTest(unittest.TestCase):
 
     def test_abyss_parameters_and_cancel(self):
         self.click("nav-abyss")
+        self.assertEqual(self.item("difficulty").property("currentIndex"), 0)
+        self.pick("difficulty", Qt.Key_Down)
         self.click("target-2")
         self.pick("battle-strategy", Qt.Key_Down)
         self.pick("settle-mode", Qt.Key_Down)
@@ -275,10 +284,12 @@ class WindowTest(unittest.TestCase):
         self.click("room-limit", .1)
         self.click("advanced-sheet-submit")
         cfg = Preferences(self.root).abyss["refresh"]
+        self.assertEqual(cfg["difficulty"], 2)
         self.assertEqual((cfg["target"], cfg["settle_mode"], cfg["battle_strategy"]), (30, 1, "collapse"))
         self.assertEqual((cfg["quota"]["safe"], cfg["max_rooms"]), (7, 29))
         self.click("version-classic")
         self.assertEqual(self.item("classic-target").property("value"), 40)
+        self.assertNotIn("difficulty", self.prefs.abyss["classic"])
         self.pick("checkpoint", Qt.Key_End)
         self.assertFalse(self.item("run-button").isEnabled())
         self.pick("checkpoint", Qt.Key_Home)
@@ -332,6 +343,270 @@ class WindowTest(unittest.TestCase):
             self.click(f"usage-tab-{i}")
         self.factory.assert_not_called()
 
+    def open_rotation(self):
+        key = self.desk.saveStrategy(dict(
+            name="自定义轮换", gems=dict(assist="heal", back="collapse", front="power"),
+            priority=[dict(slot="assist", trigger="lowest", threshold=50, reserve=True),
+                      dict(slot="front", price="cut", amount=3, advance=True)],
+            rotation=[dict(slot="front"), dict(slot="back", members=3), dict(slot="back", members=3)]))
+        self.click("nav-strategies")
+        self.assertEqual(self.item("strategy-name").property("text"), "崩坏连打")
+        self.click("strategy-2")
+        self.assertEqual(self.prefs.plans[key].label, "自定义轮换")
+        return key
+
+    def test_strategy_editor_and_task_selections(self):
+        key = self.open_rotation()
+        self.click("gem-back")
+        self.click("choose-void")
+        self.click("choose-gem-submit")
+        self.assertEqual(self.prefs.plans[key].crystal("back").name, "虚空")
+        self.click("edit-rule-1")
+        self.pick("condition-kind-0", Qt.Key_Down)
+        self.click("condition-value-0", .91)
+        self.click("condition-value-0", .91)
+        self.click("rule-advance")
+        self.click("edit-action-submit")
+        discount = self.prefs.plans[key].priority[1]
+        self.assertEqual(discount.groups, ((Condition("max", 2),),))
+        self.assertFalse(discount.advance)
+        self.click("up-rule-1")
+        self.assertEqual(self.prefs.plans[key].priority[0], discount)
+        self.click("enabled-rule-0")
+        self.assertFalse(self.prefs.plans[key].priority[0].enabled)
+        self.click("edit-step-2")
+        self.click("rule-order", .09)
+        self.click("rule-order", .09)
+        self.click("edit-action-submit")
+        self.assertEqual([r.slot for r in self.prefs.plans[key].rotation], ["back", "front", "back"])
+        self.click("edit-step-1")
+        self.click("remove-action")
+        self.click("add-rotation")
+        self.pick("rule-slot", Qt.Key_Down)
+        self.click("edit-action-submit")
+        self.assertEqual([r.slot for r in self.prefs.plans[key].rotation], ["back", "back", "front"])
+        self.click("add-priority")
+        self.click("add-condition")
+        self.click("rule-reserve")
+        self.click("edit-action-submit")
+        rule = self.prefs.plans[key].priority[-1]
+        self.assertEqual(rule.groups, ((Condition("lowest", 50, "le"),),))
+        self.assertTrue(rule.reserve)
+        self.click("edit-rule-2")
+        self.click("remove-action")
+        self.click("copy-strategy")
+        self.click("name-strategy-submit")
+        self.assertEqual(len(self.prefs.plans), 2)
+        self.click("remove-strategy")
+        self.click("delete-strategy-submit")
+        self.assertEqual(list(self.prefs.plans), [key])
+        self.click("nav-daily")
+        self.pick("daily-strategy", Qt.Key_Down)
+        self.click("nav-abyss")
+        self.pick("battle-strategy", Qt.Key_End)
+        self.click("version-classic")
+        self.pick("battle-strategy", Qt.Key_End)
+        self.click("nav-strategies")
+        self.click("strategy-2")
+        self.click("rename-strategy")
+        self.item("strategy-field").setProperty("text", "刚力与虚空")
+        self.click("name-strategy-submit")
+        self.click("remove-strategy")
+        self.assertFalse(self.item("delete-strategy-submit").isEnabled())
+        self.key(Qt.Key_Escape)
+        prefs = Preferences(self.root)
+        self.assertEqual(prefs.strategy_uses(key), ["迎击战", "刷新版深渊", "旧版深渊"])
+        self.assertEqual(prefs.plans[key].label, "刚力与虚空")
+        self.assertEqual(prefs.plans[key], self.prefs.plans[key])
+        self.factory.assert_not_called()
+
+    def test_strategy_trial_and_crystal_limits(self):
+        key = self.open_rotation()
+        self.click("trial-strategy")
+        self.assertEqual(self.item("trial-title").property("text"), "前排 · 刚力")
+        for _ in range(3):
+            self.click("trial-front-costs", .08)
+        self.assertIn("优先 2  ·  2 费", self.item("trial-detail").property("text"))
+        self.click("trial-cast")
+        self.assertEqual(self.item("trial-mana").property("value"), 8)
+        self.assertIn("轮换 2", self.item("trial-detail").property("text"))
+        self.click("trial-cast")
+        self.assertIn("轮换 3", self.item("trial-detail").property("text"))
+        self.click("trial-tick")
+        self.assertEqual(self.item("trial-remaining").property("value"), 175)
+        self.click("trial-reset")
+        self.assertEqual(self.item("trial-mana").property("value"), 10)
+        self.click("trial-close")
+        self.click("gem-back")
+        self.click("choose-defense")
+        self.click("choose-gem-submit")
+        self.assertEqual([s.members for s in self.prefs.plans[key].rotation], [1, 2, 2])
+        self.click("new-strategy")
+        self.pick("strategy-template", Qt.Key_Down)
+        self.click("name-strategy-submit")
+        self.assertEqual(self.item("strategy-name").property("text"), "单招起步")
+        self.factory.assert_not_called()
+
+    def test_crystal_picker_uses_the_eleven_local_images(self):
+        self.click("nav-strategies")
+        self.click("new-strategy")
+        self.assertEqual(self.item("strategy-template").property("count"), 2)
+        self.assertEqual(self.item("strategy-field").property("text"), "条件优先")
+        self.click("name-strategy-submit")
+        for slot in ("assist", "back", "front"):
+            self.click("gem-" + slot)
+            for key, gem in CRYSTALS.items():
+                if gem.slot == slot:
+                    icon = self.item("crystal-icon-" + key)
+                    self.assertEqual(icon.property("gemId"), key)
+                    self.assertTrue(icon.property("ready"))
+                    source = icon.childItems()[0].property("source")
+                    path = gui.QML / source.path() if source.isRelative() else Path(source.toLocalFile())
+                    self.assertEqual(path.resolve(), gui.QML.parent / "assets" / "crystals" / (key + ".png"))
+            self.key(Qt.Key_Escape)
+        self.factory.assert_not_called()
+
+    def test_condition_groups_survive_edit_delete_reopen_and_trial(self):
+        self.click("nav-strategies")
+        self.click("new-strategy")
+        self.click("name-strategy-submit")
+        key = next(iter(self.prefs.plans))
+        self.click("edit-rule-0")
+        self.click("add-condition")
+        self.pick("condition-op-1", Qt.Key_Down)
+        self.click("condition-value-1", .91)
+        self.click("add-alternative")
+        self.click("add-condition")
+        self.assertIn("或", self.item("condition-preview").property("text"))
+        self.click("edit-action-submit")
+        grouped = ((Condition("fallen", 1, "ge"), Condition("lowest", 51, "ge")),
+                   (Condition("average", 70, "le"), Condition("shield")))
+        self.assertEqual(Preferences(self.root).plans[key].priority[0].groups, grouped)
+        self.assertIn("且", self.item("rule-summary-0").property("text"))
+        self.click("edit-rule-0")
+        self.click("remove-condition-2")
+        self.assertEqual(self.item("condition-join-2").property("text"), "或")
+        self.click("condition-join-2")
+        self.assertEqual(self.item("condition-join-2").property("text"), "且")
+        self.key(Qt.Key_Escape)
+        self.assertEqual(self.prefs.plans[key].priority[0].groups, grouped)
+        self.click("edit-rule-0")
+        self.click("remove-condition-2")
+        self.click("edit-action-submit")
+        self.assertEqual(self.prefs.plans[key].priority[0].groups, (grouped[0], (Condition("shield"),)))
+        self.click("trial-strategy")
+        self.assertEqual(self.item("trial-title").property("text"), "后排 · 崩坏")
+        self.click("trial-fallen", .91)
+        self.assertEqual(self.item("trial-title").property("text"), "支援 · 复活")
+        self.click("trial-reset")
+        self.pick("trial-phase", Qt.Key_End)
+        self.assertEqual(self.item("trial-title").property("text"), "支援 · 复活")
+        self.click("trial-close")
+        self.factory.assert_not_called()
+
+    def test_changing_crystal_clamps_every_condition_group(self):
+        key = self.desk.saveStrategy(dict(
+            name="前排组合", gems=dict(assist="heal", back="void", front="power"),
+            priority=[dict(slot="front", members=5,
+                           groups=[[dict(kind="cut", value=4), dict(kind="members", op="ge", value=5)],
+                                   [dict(kind="max", value=5), dict(kind="last", op="le", value=100)]])],
+            rotation=[]))
+        self.click("nav-strategies")
+        self.click("strategy-2")
+        self.click("gem-front")
+        self.click("choose-smash")
+        self.click("choose-gem-submit")
+        rule = self.prefs.plans[key].priority[0]
+        self.assertEqual(rule.members, 2)
+        self.assertEqual(rule.groups, ((Condition("cut", 3), Condition("members", 2, "ge")),
+                                       (Condition("max", 3), Condition("last", 100, "le"))))
+        self.click("edit-rule-0")
+        self.assertEqual(self.item("condition-value-1").property("value"), 2)
+        for _ in range(4):
+            self.click("remove-condition-0")
+        self.click("edit-action-submit")
+        self.assertEqual(Preferences(self.root).plans[key].priority[0].groups, ())
+        self.factory.assert_not_called()
+
+    def test_insert_condition_in_earlier_group_and_show_conflict(self):
+        self.click("nav-strategies")
+        self.click("new-strategy")
+        self.click("strategy-template")
+        # 展开菜单后跨过弹窗入场动画，焦点应继续留在模板选择中。
+        QTest.qWait(130)
+        self.key(Qt.Key_End)
+        self.key(Qt.Key_Return)
+        self.assertEqual(self.item("strategy-field").property("text"), "单招起步")
+        self.click("name-strategy-submit")
+        self.click("edit-rule-0")
+        self.click("quick-shield")
+        self.click("add-alternative")
+        self.click("insert-condition-0")
+        self.assertEqual(self.item("condition-join-1").property("text"), "且")
+        self.assertEqual(self.item("condition-join-2").property("text"), "或")
+        self.click("condition-kind-1")
+        self.key(Qt.Key_Home)
+        for _ in range(4):
+            self.key(Qt.Key_Down)
+        self.key(Qt.Key_Return)
+        self.assertIn("不会同时出现", self.item("condition-hint").property("text"))
+        self.pick("condition-kind-1", Qt.Key_Down)
+        self.assertNotIn("不会同时出现", self.item("condition-hint").property("text"))
+        self.click("edit-action-submit")
+        rule = next(iter(self.prefs.plans.values())).priority[0]
+        self.assertEqual(rule.groups, ((Condition("shield"), Condition("last", 10, "le")),
+                                       (Condition("lowest", 50, "le"),)))
+        self.factory.assert_not_called()
+
+    def test_assign_strategy_and_use_in_live_battle(self):
+        self.click("nav-strategies")
+        self.click("new-strategy")
+        self.click("name-strategy-submit")
+        self.click("assign-strategy")
+        key = next(iter(self.prefs.plans))
+        for target in ["daily", "refresh", "classic"]:
+            self.click("apply-" + target)
+            self.assertFalse(self.item("apply-" + target).isEnabled())
+        self.click("assign-close")
+        self.assertEqual(len(self.prefs.strategy_uses(key)), 3)
+        self.factory.assert_not_called()
+        ledger = AbyssMode.REFRESH.planner.AbyssLedger(8, 20, 1, 180)
+        started = threading.Event()
+        changed = threading.Event()
+
+        def run(device, led, **kw):
+            self.assertEqual(kw["battle_strategy"](), self.prefs.plans[key])
+            telemetry.publish("battle_start")
+            telemetry.publish("battle", active=True, mana=3, casts=7, auto=False, custom=True,
+                              strategyLabel="条件优先", planStatus="轮换 2/3",
+                              slotCasts={"assist": 1, "back": 4, "front": 2})
+            started.set()
+            for _ in range(320):
+                time.sleep(.015)
+                if kw["battle_strategy"]().value == "collapse":
+                    changed.set()
+            self.fail("没有停止运行中的战斗")
+
+        with patch.object(abyss, "prepare_run", return_value=ledger), \
+                patch.object(abyss, "run_to_floor", side_effect=run):
+            self.click("nav-abyss")
+            self.assertEqual(self.item("battle-strategy").property("displayText"), "条件优先")
+            self.click("run-button")
+            self.until(started.is_set)
+            self.until(lambda: self.desk.run["view"].get("battle", {}).get("custom"))
+            self.assertEqual(self.item("battle-status").property("text"), "轮换 2/3")
+            self.assertEqual(self.item("casts-assist").property("text"), "支援 1 次")
+            self.assertEqual(self.item("casts-back").property("text"), "后排 4 次")
+            self.assertEqual(self.item("casts-front").property("text"), "前排 2 次")
+            self.click("nav-strategies")
+            self.assertFalse(self.item("rename-strategy").isEnabled())
+            self.click("nav-abyss")
+            self.pick("live-strategy", Qt.Key_Up)
+            self.until(changed.is_set)
+            self.assertEqual(self.engine.status()["strategy"], "collapse")
+            self.click("run-button")
+            self.until(lambda: not self.engine.status()["running"])
+
     def test_abyss_live(self):
         entered = threading.Event()
 
@@ -339,7 +614,8 @@ class WindowTest(unittest.TestCase):
             for floor in (0, 10):
                 telemetry.publish("map", data=read_map(map_frame(floor)), floor=floor)
             telemetry.publish("battle_start")
-            telemetry.publish("battle", active=True, mana=7, casts=4, members=3, shield=True)
+            telemetry.publish("battle", active=True, mana=7, casts=4, members=3, shield=True,
+                              frontCasts=2, auto=False)
             telemetry.publish("purchase", floor=10, name="装备袋", price=100)
             log("等待紫盾")
             entered.set()
@@ -361,6 +637,7 @@ class WindowTest(unittest.TestCase):
                 self.until(lambda: self.desk.run["view"].get("battle", {}).get("active"))
                 self.assertTrue(self.item("mascot").property("working"))
                 self.assertEqual(self.item("battle-status").property("text"), "紫盾中")
+                self.assertEqual(self.item("front-casts").property("text"), "前排 2 次")
                 self.assertEqual(self.item("mana-value").property("text"), "能量  7 / 10")
                 self.item("room-112")
                 self.click("previous-map")

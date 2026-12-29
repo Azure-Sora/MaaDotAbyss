@@ -27,8 +27,8 @@ def dump(device, tag: str):
     base.with_suffix(".tree.json").write_text(
         json.dumps(tree, ensure_ascii=False, indent=1), encoding="utf-8")
     try:
-        import cv2
-        cv2.imwrite(str(base.with_suffix(".png")), device.screenshot())
+        from dotabyss_agent.control import save_frame
+        save_frame(device.screenshot(), base.with_suffix(".png"))
     except Exception as e:
         print(f"  [dump] 截图失败: {e}")
     print(f"== dump {base.name}")

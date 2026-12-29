@@ -13,7 +13,7 @@ Item {
     readonly property bool light: shell.banner.light
     readonly property string chapter: ({
         daily: "DAILY QUESTS", refresh: "ABYSS", classic: "LEGACY ABYSS",
-        history: "ACTIVITY LOG", settings: "SETTINGS"
+        history: "ACTIVITY LOG", settings: "SETTINGS", strategies: "BATTLE STRATEGY"
     })[shell.pageKey]
     Layout.fillWidth: true
     Layout.preferredHeight: shell.banner.height

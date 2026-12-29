@@ -4,6 +4,9 @@ import QtQuick.Controls
 
 ComboBox {
     id: control
+    property int menuWidth: 0
+    property int menuRowHeight: 35
+    property int menuMaxHeight: 270
     implicitWidth: 154
     implicitHeight: 35
     hoverEnabled: true
@@ -34,7 +37,7 @@ ComboBox {
         id: row
         required property int index
         width: ListView.view ? ListView.view.width : 0
-        height: 35
+        height: control.menuRowHeight
         leftPadding: 12
         rightPadding: 26
         highlighted: control.highlightedIndex === index
@@ -59,10 +62,11 @@ ComboBox {
     }
     popup: Popup {
         y: control.height + 4
-        width: control.width
+        x: control.width - width
+        width: Math.max(control.width, control.menuWidth)
         margins: 8
         padding: 5
-        implicitHeight: Math.min(contentItem.implicitHeight, 270) + 2 * padding
+        implicitHeight: Math.min(contentItem.implicitHeight, control.menuMaxHeight) + 2 * padding
         contentItem: ListView {
             clip: true
             implicitHeight: contentHeight

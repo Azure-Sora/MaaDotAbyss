@@ -6,7 +6,7 @@ QtObject {
     readonly property var sprites: ({
         claim_idle_reward: 0, claim_gifts: 1, adventure_forces: 2, adventure_intercept: 3,
         expedition: 4, daily_pack: 5, tavern: 6, claim_missions: 7,
-        peak: 8, collapse: 9, portal: 10, codes: 11,
+        peak: 8, collapse: 9, strategies: 9, portal: 10, codes: 11,
         settings: 12, daily: 13, refresh: 14, classic: 15,
         stamina: 16, gem: 17, coin: 18, ticket: 19,
         key: 20, erosion: 21, fallen: 22, heal: 23,
@@ -23,6 +23,8 @@ QtObject {
         plus: "M5 12h14 M12 5v14",
         minus: "M5 12h14",
         down: "M6 9l6 6 6-6",
+        up: "M6 15l6-6 6 6",
+        left: "M15 5l-7 7 7 7",
         right: "M9 5l7 7-7 7",
         close: "M5 5l14 14 M19 5 5 19",
         info: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M12 11v6 M12 7v.5",

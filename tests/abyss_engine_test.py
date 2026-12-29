@@ -34,6 +34,11 @@ class ModesTests(unittest.TestCase):
         prefs = Preferences(self.root)
         new, old = prefs.abyss["refresh"], prefs.abyss["classic"]
         self.assertNotIn("start_floor", new)
+        self.assertEqual(new["difficulty"], 1)
+        self.assertNotIn("difficulty", old)
+        for key, value in (("classic", 2), ("refresh", True), ("refresh", 3)):
+            with self.assertRaises(ValueError):
+                prefs.set_abyss(key, dict(difficulty=value))
         self.assertEqual((new["target"], new["carry_cap"]), (20, 10))
         self.assertEqual((old["target"], old["start_floor"], old["carry_cap"]), (150, 90, 47))
         self.assertEqual(old["quota"]["rush"], 23)
@@ -67,6 +72,7 @@ class ModesTests(unittest.TestCase):
             ledger = mode.planner.AbyssLedger(8, 50, 1, 309, buffs={"rush": 2})
             if mode is AbyssMode.REFRESH:
                 ledger.fallen = 2
+                self.prefs.set_abyss(key, dict(difficulty=2))
             choices = []
 
             def run(device, led, **kw):
@@ -84,6 +90,7 @@ class ModesTests(unittest.TestCase):
                 self.assertTrue(entered.wait(2))
                 self.assertEqual(self.engine.status()["owner"], key)
                 self.assertEqual(start.call_args.args[1], mode)
+                self.assertEqual(start.call_args.kwargs["difficulty"], 2 if key == "refresh" else 1)
                 self.assertFalse(self.engine.stop("daily"))
                 with self.assertRaises(Busy):
                     self.engine.start_daily(["tavern"])

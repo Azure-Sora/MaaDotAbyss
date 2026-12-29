@@ -1,15 +1,25 @@
 """迎击战。只处理三个常规委托，保留特别委托。"""
 from ..abyss_battle import play_battle
+from ..battle_plans import Plan
+from .combat import NEXT, SKIP_CONFIRM, SKIP_REWARDS, close_skip_reward, outcome, pending_skip, ready_next
 from .navigation import adventure
 from .ui import DailyError, Session, enabled, find, text, texts
 
 DETAIL = "Popup_QuestDetail_Disaster"
 ENTRY = "Button_Disaster/Button_Koma/Button"
+SKIP_MESSAGE = "討伐をスキップします。"
+AREAS = (1, 2, 3)
+CONFIRM = "Popup_ButtonSet2/Button_Confirm"
 
 
 def open_today(ctx: Session):
-    s = adventure(ctx)
-    ctx.click(s, ENTRY, "进入迎击战")
+    s = ctx.read()
+    if s.scene != "DisasterTop":
+        ctx.click(adventure(ctx), ENTRY, "进入迎击战")
+    elif s.modal == SKIP_REWARDS:
+        return resume_skip(ctx, s)
+    elif s.popup:
+        raise DailyError(f"请先关闭当前弹窗 {s.describe()}")
     return ctx.wait(list_ready, "迎击战委托", stable=.35)
 
 
@@ -20,12 +30,9 @@ def battle(ctx):
 
     ctx.log(f"迎击战 · {ctx.strategy.label}")
     casts = play_battle(ctx.device, strategy, result_scene="DisasterResult", log=ctx.log)
-    ctx.log(f"迎击战结束，确认释放崩坏 {casts} 次")
+    kind = "连锁" if isinstance(ctx.strategy, Plan) else "崩坏"
+    ctx.log(f"迎击战结束，确认释放{kind} {casts} 次")
     return casts
-
-
-AREAS = (1, 2, 3)
-CONFIRM = "Popup_ButtonSet2/Button_Confirm"
 
 
 def card(s, number):
@@ -46,6 +53,21 @@ def completed(s, number):
 def list_ready(s):
     return (s.scene == "DisasterTop" and not s.popup and
             all(waiting(s, i) or completed(s, i) for i in AREAS))
+
+
+def resume_skip(ctx, s):
+    pending_skip(s, DETAIL, SKIP_MESSAGE)
+    # 奖励页下的列表还未刷新。等一项从待处理变为已完成，再选下一个委托。
+    before = {i for i in AREAS if completed(s, i)}
+    if not all(i in before or waiting(s, i) for i in AREAS):
+        raise DailyError("无法核对扫荡前的迎击委托，已停下")
+
+    def refreshed(v):
+        after = {i for i in AREAS if completed(v, i)}
+        return list_ready(v) and before < after and len(after - before) == 1
+
+    ctx.log("接续已扫荡的迎击委托")
+    return close_skip_reward(ctx, "DisasterTop", refreshed)
 
 
 def open_detail(ctx, s, number):
@@ -72,20 +94,18 @@ def sortie(ctx, s):
     return battle(ctx)
 
 
-def skip(ctx, s):
-    from .combat import close_skip_reward
+def skip(ctx, s, number):
     ctx.click(s, "Popup_ButtonSet3/Button_Skip", f"跳过 {title(s)}")
-    confirm = ctx.wait(lambda v: v.modal == "Popup_Confirm_SkipSimple" and v.btn(CONFIRM),
+    confirm = ctx.wait(lambda v: v.modal == SKIP_CONFIRM and v.btn(CONFIRM),
                        "迎击扫荡确认")
     message = text(find(confirm.popup, "Box/Contents/Text"))
-    if message != "討伐をスキップします。":
+    if message != SKIP_MESSAGE:
         raise DailyError(f"迎击扫荡确认不符，未继续 {message}")
     ctx.click(confirm, CONFIRM, "确认跳过讨伐")
-    close_skip_reward(ctx)
+    return close_skip_reward(ctx, "DisasterTop", lambda v: list_ready(v) and completed(v, number))
 
 
 def process(ctx, s):
-    from .combat import NEXT, outcome, ready_next
     if not list_ready(s):
         raise DailyError("迎击委托列表未加载完成")
     fought = skipped = casts = 0
@@ -96,7 +116,7 @@ def process(ctx, s):
             continue
         detail = open_detail(ctx, s, i)
         if not need_battle and detail.btn("Popup_ButtonSet3/Button_Skip"):
-            skip(ctx, detail)
+            s = skip(ctx, detail, i)
             skipped += 1
         else:
             casts += sortie(ctx, detail)
@@ -105,12 +125,13 @@ def process(ctx, s):
             ctx.click(result, NEXT, f"迎击结算 {outcome(result)}")
             fought += 1
             need_battle = False
-        s = ctx.wait(list_ready, "返回迎击委托", timeout=35, stable=.4)
+            s = ctx.wait(list_ready, "返回迎击委托", timeout=35, stable=.4)
         if not completed(s, i):
             raise DailyError(f"迎击委托 {i} 尚未结算，已停止重复出击")
     if not all(completed(s, i) for i in AREAS):
         raise DailyError("迎击委托未全部完成")
-    return f"普通委托全部完成，实战 {fought} 场，崩坏 {casts} 次，扫荡 {skipped} 场"
+    kind = "连锁" if isinstance(ctx.strategy, Plan) else "崩坏"
+    return f"普通委托全部完成，本次实战 {fought} 场，{kind} {casts} 次，扫荡 {skipped} 场"
 
 
 def run(ctx):

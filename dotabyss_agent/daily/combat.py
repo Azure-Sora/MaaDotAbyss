@@ -2,9 +2,11 @@
 import time
 
 from ..abyss_battle import BattleStrategy, play_battle
-from .ui import DailyError, Session, center, children, count, find, text, texts
+from .ui import DailyError, Session, center, children, count, find, path, reward_ready, text, texts
 
 NEXT = "RightContents/ButtonSet/Layout/Button_Next"
+SKIP_REWARDS = "Popup_SkipRewards"
+SKIP_CONFIRM = "Popup_Confirm_SkipSimple"
 
 
 def outcome(s):
@@ -18,6 +20,10 @@ def ready_next(s):
     return n and n.get("screen") and 0 < center(n)[0] < 1280
 
 
+def result_ready(s):
+    return s.scene == "ExploreResult" and not s.popup and outcome(s) and ready_next(s)
+
+
 def fight(ctx: Session):
     """普通战斗，读游戏给出的胜负标志。结算后由调用者验证次数、回到的页面。"""
     def auto():
@@ -28,13 +34,11 @@ def fight(ctx: Session):
                  "战斗开始", timeout=42)
     if s.scene == "ExplorationBattle":
         play_battle(ctx.device, auto, result_scene="ExploreResult", log=ctx.log)
-    s = ctx.wait(lambda v: v.scene == "ExploreResult" and (v.modal == "Popup_ClearRewards"
-                 or (not v.popup and outcome(v) and ready_next(v))),
+    s = ctx.wait(lambda v: result_ready(v) or (v.scene == "ExploreResult"
+                 and v.modal == "Popup_ClearRewards"),
                  "战斗结算", timeout=36, stable=.25)
     if s.modal == "Popup_ClearRewards":
-        clear_rewards(ctx)
-        s = ctx.wait(lambda v: v.scene == "ExploreResult" and not v.popup
-                     and outcome(v) and ready_next(v), "首通奖励后翻页", stable=.25)
+        s = clear_rewards(ctx, "ExploreResult", result_ready)
     result = outcome(s)
     if result not in ("Clear", "Failed"):
         raise DailyError(f"未确认战斗胜负 {result}")
@@ -42,9 +46,19 @@ def fight(ctx: Session):
     return result == "Clear"
 
 
+def pending_skip(s, detail, prompt):
+    """中断后从奖励页接续，只读下层确认框，不再发送扫荡请求。"""
+    stack = [p["name"].removesuffix("(Clone)") for p in s.popups]
+    if (stack != [detail, SKIP_CONFIRM, SKIP_REWARDS]
+            or text(find(s.popups[-2], "Box/Contents/Text")) != prompt):
+        raise DailyError(f"无法核对原扫荡委托，已停下 · {s.describe()}")
+    return s.popups[-2]
+
+
 def collect_skip(ctx, dialog, expected):
     """扫荡消费只允许使用本次详情展示的免费挑战次数。"""
-    if dialog.modal != "Popup_Confirm_SkipSimple":
+    from .expedition import ready
+    if dialog.modal != SKIP_CONFIRM:
         raise DailyError(f"没有出现免费扫荡确认，已停下 {dialog.describe()}")
     left = count("".join(texts(find(dialog.popup, "Box/Contents/Charenge"))))
     if text(find(dialog.popup, "Box/Contents/Text")) != "クエストをスキップします。":
@@ -52,30 +66,35 @@ def collect_skip(ctx, dialog, expected):
     if left != expected or not left:
         raise DailyError(f"扫荡次数与列表不符，预期 {expected}，实际 {left}")
     ctx.click(dialog, "Popup_ButtonSet2/Button_Confirm", "确认扫荡 1 次")
-    close_skip_reward(ctx)
+    return close_skip_reward(ctx, "IdleExploration", ready)
 
 
-def close_reward(ctx, modal, target, label):
-    # 翻页提示与动画解锁相差几帧。只有同一层、同一内容的纯奖励页可补点，
-    # 装备、扫荡、购买、出击等确认框绝不走这个分支。
+def close_reward(ctx, scene, modal, target, label, finished):
+    """只在目标列表或战斗结算页稳定出现后返回，期间最多确认三次奖励。"""
     def ready(s):
-        return (s.modal == modal and s.btn(target)
-                and find(s.popup, "Box/Parent/Frame/Back/Next"))
+        return s.scene == scene and reward_ready(s, modal, target)
+
     s = ctx.wait(ready, label, stable=.38)
-    identity = (s.scene, texts(s.popup))
-    for _ in range(3):
-        ctx.click(s, target, label)
-        retry = time.monotonic() + 1.4
-        s = ctx.wait(lambda v: v.modal != modal or (ready(v) and time.monotonic() >= retry),
-                     "奖励页关闭")
-        if s.modal != modal or identity != (s.scene, texts(s.popup)):
-            return
-    raise DailyError(f"{label}未生效")
+    original = path(s.btn(target))
+
+    def settled(v):
+        # 动画会改写数量，甚至短暂露出下面的确认框。只补点原路径的翻页按钮。
+        if not v.popup:
+            return v.scene == scene and finished(v)
+        return time.monotonic() >= retry_at and ready(v) and path(v.btn(target)) == original
+
+    for attempt in range(3):
+        ctx.click(s, target, label if not attempt else f"继续确认奖励（{attempt + 1}/3）")
+        retry_at = time.monotonic() + 1.4
+        s = ctx.wait(settled, f"{label}后返回", timeout=35, stable=.35)
+        if not s.popup:
+            return s
+    raise DailyError(f"{label}已确认 3 次，奖励页仍未关闭，已停下")
 
 
-def close_skip_reward(ctx):
-    close_reward(ctx, "Popup_SkipRewards", "FullScreenButton", "收取扫荡奖励")
+def close_skip_reward(ctx, scene, finished):
+    return close_reward(ctx, scene, SKIP_REWARDS, "FullScreenButton", "收取扫荡奖励", finished)
 
 
-def clear_rewards(ctx):
-    close_reward(ctx, "Popup_ClearRewards", "FullScreenCloseButton", "领取通关奖励")
+def clear_rewards(ctx, scene, finished):
+    return close_reward(ctx, scene, "Popup_ClearRewards", "FullScreenCloseButton", "领取通关奖励", finished)

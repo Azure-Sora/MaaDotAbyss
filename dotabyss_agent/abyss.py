@@ -1,6 +1,6 @@
 """两版深渊共用的执行器。入口决定版本，地图标题负责交叉核对。
 
-旧版从起点或检查点出发，刷新版选难度 1。两版共用转场检测、战斗和
+旧版从起点或检查点出发，刷新版按设置选择难度 1 或 2。两版共用转场检测、战斗和
 奖励交互，决策及持码账本分别由各自的规划器维护。
 """
 import json
@@ -8,14 +8,12 @@ import re
 import time
 from dataclasses import dataclass
 
-import cv2
-import numpy as np
-
 from .abyss_battle import BattleError, BattleStrategy, StrategySource, play_battle
 from .abyss_modes import AbyssMode, Ledger
 from .abyss_plan import Candidate, FINAL_FLOOR, GOLD_BAG_PRICE, Route, pick_debuff
 from .abyss_ui import VIEW_H, VIEW_W, _walk_path, hud_from_tree, read_candidates, shop_routes
-from .config import ASSETS, LOCAL_DIR
+from .abyss_vision import CodeVision, received_region
+from .config import LOCAL_DIR
 from .telemetry import publish
 from .ui_tree import loading, observe_buttons, wait_transition_done, walk as _walk_active
 
@@ -146,7 +144,7 @@ def resolve_room(device, room: Candidate, led: Ledger, brain, log=print, *,
         refresh = AbyssMode.for_ledger(led) is AbyssMode.REFRESH
         resolve_battle(device, led, brain, log=log, battle_strategy=battle_strategy,
                        reserve_for_shield=refresh and room.type == "boss",
-                       allow_revive=refresh and room.type == "battle")
+                       allow_revive=refresh and room.type == "battle", room=room.type)
     elif room.type == "heal":
         _resolve_heal(device, led, log=log)
     elif room.type == "event":
@@ -188,7 +186,7 @@ def _code_popup_present(tree) -> bool:
 
 def resolve_battle(device, led: Ledger, brain, log=print, timeout: float = 300.0, *,
                    battle_strategy: StrategySource = BattleStrategy.AUTO,
-                   reserve_for_shield: bool = False, allow_revive: bool = False) -> None:
+                   reserve_for_shield: bool = False, allow_revive: bool = False, room: str = "event") -> None:
     """每场单独同步 AUTO，技能控制在战斗场景结束时退出，之后沿用结算流程。"""
     def update_fallen(count):
         led.fallen = count
@@ -198,10 +196,10 @@ def resolve_battle(device, led: Ledger, brain, log=print, timeout: float = 300.0
     try:
         casts = play_battle(device, battle_strategy, log=log, timeout=timeout,
                             reserve_for_shield=reserve_for_shield, allow_revive=allow_revive,
-                            on_fallen=update_fallen if refresh else None)
+                            on_fallen=update_fallen if refresh else None, room=room)
     except BattleError as exc:
         raise AbyssStop(str(exc)) from exc
-    detail = f"，崩坏连打 {casts} 次" if casts else ""
+    detail = f"，确认连锁 {casts} 次" if casts else ""
     if refresh and led.fallen:
         detail += f"，倒下 {led.fallen} 人"
     log(f"  战斗结束（{time.monotonic() - started:.1f}s{detail}），进入结算流")
@@ -461,7 +459,7 @@ def _ack_received_page(device, led: Ledger, brain, log=print, tree: dict | None 
         return
     frame = device.screenshot()
     h, w = frame.shape[:2]
-    m = _match_code_color(frame, (int(w * 0.2), int(h * 0.08), int(w * 0.8), int(h * 0.85)))
+    m = CodeVision().match_code_color(frame, received_region(active, w, h))
     if m:
         color, score = m
         log(f"  获得代码入账: {color}（模板 {score:.2f}）")
@@ -662,27 +660,6 @@ def _popup_btn(popup, suffix: str) -> str:
     raise RuntimeError(f"弹窗内未找到 {suffix}")
 
 
-def _icon_color(frame, rect):
-    """新版 Sprite_AbyssSkill2 主图标。只采左侧高饱和像素，避开右下角效果菱形。"""
-    x0, y0, x1, y1 = rect
-    if x0 < 0 or y0 < 0 or x1 > frame.shape[1] or y1 > frame.shape[0]:
-        return None
-    crop = frame[y0:y1, x0:(x0 + x1) // 2]
-    if not crop.size:
-        return None
-    h, s, v = cv2.split(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV))
-    hues = h[(s > 95) & (v > 85)]
-    if hues.size < 0.06 * h.size:
-        return None
-    for color, mask in (("rush", (hues < 10) | (hues >= 165)),
-                        ("impact", (hues >= 17) & (hues <= 37)),
-                        ("safe", (hues >= 90) & (hues <= 125)),
-                        ("risk", (hues >= 130) & (hues < 165))):
-        if mask.mean() >= 0.7:
-            return color
-    return None
-
-
 def _classify_codes_vision(device, options, brain, log=print) -> None:
     """未知名代码定色：主图标模板匹配（快、零 token）→ 不中的才 LLM 视觉兜底。
     同色系主图标完全相同（图鉴四系实測，docs/12 §14.11），只有右下菱形（效果）与
@@ -690,12 +667,13 @@ def _classify_codes_vision(device, options, brain, log=print) -> None:
     if not options:
         return
     frame = device.screenshot()
+    vision = CodeVision()
     rest = []
     for o in options:
         if not o.get("screen"):
             continue
         x0, y0, x1, y1 = o["screen"]
-        color = _icon_color(frame, o["icon"]) if o.get("icon") else None
+        color = vision.icon_color(frame, o["icon"]) if o.get("icon") else None
         if color:
             o["color"] = color
             if o.get("name"):
@@ -703,8 +681,8 @@ def _classify_codes_vision(device, options, brain, log=print) -> None:
             log(f"  图标定色: {o['name']} → {color}")
             continue
         w, h = x1 - x0, y1 - y0
-        m = _match_code_color(frame, (x0 + int(w * 0.03), y0 + int(h * 0.03),
-                                      x1 - int(w * 0.03), y0 + int(h * 0.7)))
+        m = vision.match_code_color(frame, (x0 + int(w * .03), y0 + int(h * .03),
+                                            x1 - int(w * .03), y0 + int(h * .7)))
         if m:
             color, score = m
             o["color"] = color
@@ -736,51 +714,6 @@ def _classify_codes_vision(device, options, brain, log=print) -> None:
                 log(f"  视觉定色: {o['name']} → {color}（已入注册表）")
         except Exception as e:
             log(f"  视觉定色失败 {o['name']}: {e.__class__.__name__}")
-
-
-# 仅用截图识别代码的主图标，房间始终通过桥读取。
-CODE_ICON_DIR = ASSETS / "code_icons"
-MATCH_SCALE_MIN, MATCH_SCALE_MAX, MATCH_SCALE_STEP = 0.8, 2.1, 0.1
-CODE_MATCH_THRESHOLD = 0.75   # 实测同系 0.90+、异系 ≤0.42（含跨渲染尺度）
-_TPL_CACHE: dict[str, "np.ndarray"] = {}
-
-
-def _code_templates() -> dict:
-    if not _TPL_CACHE:
-        for p in CODE_ICON_DIR.glob("*.png"):
-            img = cv2.imdecode(np.frombuffer(p.read_bytes(), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
-            if img is not None:
-                _TPL_CACHE[p.stem] = img
-    return _TPL_CACHE
-
-
-def _match_code_color(frame, region) -> tuple[str, float] | None:
-    """区域内多尺度模板匹配主图标 → (色系, 得分)；低于阈值返回 None。
-    frame=BGR 截图，region=(x0,y0,x1,y1)。模板是图标左部的纯净竖条（无菱形无框），
-    在卡片区域内搜它，几何/渲染尺度差异由多尺度吸收（弹窗/图鉴/获得页通用）。"""
-    tps = _code_templates()
-    if not tps:
-        return None
-    x0, y0, x1, y1 = region
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)[max(0, int(y0)):int(y1),
-                                                   max(0, int(x0)):int(x1)]
-    if gray.shape[0] < 30 or gray.shape[1] < 30:
-        return None
-    best_color, best_score = None, -1.0
-    for color, tpl in tps.items():
-        th, tw = tpl.shape
-        s = MATCH_SCALE_MIN
-        while s <= MATCH_SCALE_MAX + 1e-9:
-            t = cv2.resize(tpl, (max(2, int(tw * s)), max(2, int(th * s))))
-            if t.shape[0] < gray.shape[0] and t.shape[1] < gray.shape[1]:
-                res = cv2.matchTemplate(gray, t, cv2.TM_CCOEFF_NORMED)
-                score = float(res.max())
-                if score > best_score:
-                    best_color, best_score = color, score
-            s += MATCH_SCALE_STEP
-    if best_color is not None and best_score >= CODE_MATCH_THRESHOLD:
-        return best_color, best_score
-    return None
 
 
 def _walk_all(tree):
@@ -2065,10 +1998,48 @@ def _require_single(tree):
         raise AbyssStop(f"无法确认 1 倍消耗（{values}），未使用入场券")
 
 
-def _difficulty_one(tree):
-    if not any(on and n["name"] == "TextTitle" and n.get("text") == "難易度：1"
-               for n, on in _walk_active_tree(tree)):
-        raise AbyssStop("未识别到难度 1，请人工检查")
+def _difficulty_card(tree, difficulty):
+    """两张卡同时显示。按卡内标题定位，再核对同一按钮下的选中框和锁定层。"""
+    if tree.get("scene") != "PartyNether" or loading(tree) or _overlay_popup_open(tree):
+        return None
+    matches = []
+    selected = []
+    for n, on in _walk_active_tree(tree):
+        if not on:
+            continue
+        if n["name"].startswith("Popup_") and n["name"].endswith("(Clone)"):
+            return None
+        b = n.get("button")
+        if not b or not re.search(r"/PartyNether/Box/Layout_Difficulty/Anim/"
+                                  r"ChoiceBoxL_Difficulty(?: \(\d+\))?/Button$", b["path"]):
+            continue
+        visible = [c for c, active in _walk_active(n) if active]
+        if any(c["name"] == "Selected" for c in visible):
+            selected.append(b["path"])
+        if not b.get("interactable") or any(c["name"] == "Inactive" for c in visible):
+            continue
+        titles = [(c.get("text") or "").strip() for c in visible if c["name"] == "TextTitle"]
+        if any(re.fullmatch(rf"(?:難易度|难易度|难度)\s*[:：]\s*{difficulty}", t) for t in titles):
+            matches.append(b["path"])
+    if len(matches) == 1 and len(selected) <= 1:
+        return matches[0], matches[0] in selected
+    return None
+
+
+def _select_difficulty(device, tree, difficulty, log):
+    card = _difficulty_card(tree, difficulty)
+    if not card:
+        raise AbyssStop(f"无法确认难度 {difficulty} 已解锁且可选，未出击")
+    path, chosen = card
+    if not chosen:
+        log(f"[入场] 切换到难度 {difficulty}")
+        device.click_by_path(path)
+
+    def ready(t):
+        if _difficulty_card(t, difficulty) == (path, True):
+            return _button(t, _DIFFICULTY)
+
+    return _ready_tree(device, ready, f"选中难度 {difficulty}", timeout=6)
 
 
 def _use_ticket(device, log):
@@ -2141,9 +2112,13 @@ def _wait_after_start(device, mode, log):
     return tree
 
 
-def enter_run(device, start_floor: int = 1, log=print, *, mode=AbyssMode.REFRESH) -> dict:
+def enter_run(device, start_floor: int = 1, log=print, *, mode=AbyssMode.REFRESH, difficulty=1) -> dict:
     """按指定版本进入，已在地图时只接手匹配的进度。入场前完成版本、起点和倍率检查。"""
     mode = AbyssMode(mode)
+    if type(difficulty) is not int or difficulty not in (1, 2):
+        raise AbyssStop("刷新版难度只能选择 1 或 2")
+    if mode is AbyssMode.CLASSIC and difficulty != 1:
+        raise AbyssStop("旧版不支持选择难度")
     scene = _scene(device)
     if scene == "Nether":
         tree = _ready_tree(device, lambda t: _map_mode(t) and _map_ready(t), "深渊地图版本")
@@ -2153,24 +2128,27 @@ def enter_run(device, start_floor: int = 1, log=print, *, mode=AbyssMode.REFRESH
         if _button(tree, _SEND_BUTTONS + "Button_Cancel"):
             tree = _finish_continuation(device, mode, tree, log)
         return tree
-    if scene != "NetherTop":
-        raise AbyssStop(f"请先停在深渊入口或地图，当前场景 {scene}")
-    if _settled_floor(device.ui_tree(max_nodes=30000)):
-        raise AbyssStop("正在显示上局奖励，请先返回深渊入口")
-    if mode is AbyssMode.CLASSIC and start_floor not in mode.planner.CHECKPOINTS:
-        raise AbyssStop("旧版起点为 1，检查点为 10 到 100 的整十层")
-    tree = select_entry(device, mode, log)
-    log(f"[入场] {mode.label} 探索開始")
-    device.click_by_path(_button(tree, "/" + mode.top + _START_SUFFIX))
-    tree = _wait_after_start(device, mode, log)
+    if scene == "PartyNether" and mode is AbyssMode.REFRESH:
+        tree = _ready_tree(device, lambda t: _button(t, _DIFFICULTY), "刷新版难度选择", timeout=5)
+    else:
+        if scene != "NetherTop":
+            raise AbyssStop(f"请先停在深渊入口或地图，当前场景 {scene}")
+        if _settled_floor(device.ui_tree(max_nodes=30000)):
+            raise AbyssStop("正在显示上局奖励，请先返回深渊入口")
+        if mode is AbyssMode.CLASSIC and start_floor not in mode.planner.CHECKPOINTS:
+            raise AbyssStop("旧版起点为 1，检查点为 10 到 100 的整十层")
+        tree = select_entry(device, mode, log)
+        log(f"[入场] {mode.label} 探索開始")
+        device.click_by_path(_button(tree, "/" + mode.top + _START_SUFFIX))
+        tree = _wait_after_start(device, mode, log)
     if mode is AbyssMode.CLASSIC:
         _select_checkpoint(device, start_floor, log)
         tree = _ready_tree(device, lambda t: _checkpoint_picked(t, start_floor) and _button(t, _DIFFICULTY),
                            "旧版地点确认")
         device.click_by_path(_button(tree, _DIFFICULTY))
     else:
-        _difficulty_one(tree)
-        log("[入场] 难度 1 · 从第 1 层开始")
+        tree = _select_difficulty(device, tree, difficulty, log)
+        log(f"[入场] 已核对难度 {difficulty} · 从第 1 层开始")
         device.click_by_path(_button(tree, _DIFFICULTY))
         time.sleep(PACING)
 
@@ -2194,7 +2172,7 @@ def enter_run(device, start_floor: int = 1, log=print, *, mode=AbyssMode.REFRESH
     return tree
 
 
-def prepare_run(device, mode: AbyssMode, start_floor, target, quota, carry_cap=None, log=print):
+def prepare_run(device, mode: AbyssMode, start_floor, target, quota, carry_cap=None, log=print, *, difficulty=1):
     """GUI 与 CLI 共用。入场版本、账本和后续策略由同一个选择决定。"""
     mode = AbyssMode(mode)
     try:
@@ -2203,7 +2181,7 @@ def prepare_run(device, mode: AbyssMode, start_floor, target, quota, carry_cap=N
         raise AbyssStop(str(exc)) from exc
     if mode is AbyssMode.CLASSIC and 1 < start_floor == target and _scene(device) == "NetherTop":
         raise AbyssStop(f"从 {start_floor} 层检查点开始将进入下一层，请提高目标或调低检查点")
-    tree = enter_run(device, start_floor, log, mode=mode)
+    tree = enter_run(device, start_floor, log, mode=mode, difficulty=difficulty)
     hud = hud_from_tree(tree)
     log(f"[{mode.label}] HUD {hud}")
     led = mode.planner.AbyssLedger(**hud, quota=quota, target_floor=target)

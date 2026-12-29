@@ -150,6 +150,8 @@ def update(view, event, data):
     elif event == "battle":
         if view.get("battle") == data:
             return False
+        if data.get("custom"):
+            view["custom"] = True
         previous = view.get("battle", {}).get("casts", 0)
         view["casts"] = view.get("casts", 0) + max(0, data["casts"] - previous)
         view["battle"] = data

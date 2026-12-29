@@ -1,5 +1,6 @@
 # Python 3.10+, Qt Quick / Controls / Shapes.
 PySide6-Essentials>=6.8,<7
+# Pin the Python binding and the native runtime bundled by packaging/windows.spec.
+MaaFw==5.12.3
 numpy>=1.24
-opencv-python-headless>=4.8,<6
 openai>=1.54,<4

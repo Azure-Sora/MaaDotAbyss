@@ -26,7 +26,7 @@ Rectangle {
         Image {
             id: scenes
             objectName: "alicia-scenes"
-            readonly property int band: ({daily: 0, refresh: 1, classic: 1, history: 2, settings: 3})[panorama.scene] ?? 0
+            readonly property int band: ({daily: 0, refresh: 1, classic: 1, strategies: 1, history: 2, settings: 3})[panorama.scene] ?? 0
             source: "../assets/ui/alicia-scenes.png"
             width: art.width
             height: art.height * 4

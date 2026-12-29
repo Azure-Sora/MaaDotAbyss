@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .abyss_battle import BattleError, BattleStrategy
+from .battle_plans import resolve
 from .daily import expedition, forces, intercept, navigation, rewards, shop, tavern
 from .daily.ui import DailyError, Session, Stopped
 from .device_bridge import BridgeDevice, BridgeError
@@ -58,7 +59,7 @@ def notify(callback, event, log):
 def run_selected(task_ids, *, strategy=BattleStrategy.COLLAPSE, log=print, stop_event=None,
                  event_cb=None, _device=None):
     tasks = select(task_ids)
-    ctx = Session(_device, log, stop_event, BattleStrategy(strategy))
+    ctx = Session(_device, log, stop_event, resolve(strategy))
     results = []
     for i, task in enumerate(tasks):
         before = ctx.steps

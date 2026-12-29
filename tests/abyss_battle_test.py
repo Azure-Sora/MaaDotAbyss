@@ -11,12 +11,13 @@ from poc.abyss_run import parse_args
 AUTO, COLLAPSE = b.BattleStrategy.AUTO, b.BattleStrategy.COLLAPSE
 ROOT = "/Exploration/UICanvas/UIExplore_BottomRight_ver2/Root/"
 BACK = ROOT + "ManaGemSlot/BaseManaGemSlotSet_Ver3_02/Root_Button"
+FRONT = BACK.replace("_02/", "_01/")
 ASSIST = BACK.replace("_02/", "_03/")
 CANCEL = ROOT + "CancelButton/Button_Oblique_L"
 CENTER = "/Exploration/UICanvas/UIExplore_Center/Button"
 SWITCH = ROOT + "AutoSelect/BaseButton_S_Explore_Auto"
-POS = {ASSIST: (938, 562), BACK: (1068, 562), CANCEL: (1140, 640), CENTER: (640, 360),
-       SWITCH + "On": (967, 677), SWITCH + "Off": (967, 677)}
+POS = {ASSIST: (938, 562), BACK: (1068, 562), FRONT: (1198, 562), CANCEL: (1140, 640),
+       CENTER: (640, 360), SWITCH + "On": (967, 677), SWITCH + "Off": (967, 677)}
 
 
 def control(path, *children, enabled=True):
@@ -28,18 +29,21 @@ def control(path, *children, enabled=True):
 
 def fight(parts=("On", "Effect+On", "On", "Off"), mana=4, cost=4, auto=False,
           preview=None, portraits=3, enabled=True, paused=False, markers=0, shield=False,
-          fallen=None, assist_cost=6, assist_enabled=True, **kw):
+          fallen=None, assist_cost=6, assist_enabled=True, hp=None,
+          front_cost=3, front_enabled=True, front_parts=("On", "Effect+On"), **kw):
     t = frame(scene="ExplorationBattle", **kw)
 
     def gem(slot):
-        states = parts if slot == "02" else ["On"] * 4
+        path, amount, clickable, states = {
+            "01": (FRONT, front_cost, front_enabled, front_parts),
+            "02": (BACK, cost, enabled, parts),
+            "03": (ASSIST, assist_cost, assist_enabled, ("On", "On")),
+        }[slot]
         icons = [node(f"ChainParts ({i})", *(node(key) for key in state.split("+")),
                       node("On", active=False)) for i, state in enumerate(states)]
-        amount = assist_cost if slot == "03" else cost
         bg = node("Bg_On", node("Mana", node("Mana", node("TextMana", text=str(amount)))),
                   node("ChainList Variant", *icons))
-        ctrl = control(ASSIST, bg, enabled=assist_enabled) if slot == "03" else control(BACK, bg, enabled=enabled)
-        ctrl["button"]["path"] = BACK.replace("_02/", "_" + slot + "/")
+        ctrl = control(path, bg, enabled=clickable)
         return node("BaseManaGemSlotSet_Ver3_" + slot, ctrl, active=preview is None)
 
     gauge = node("ManaGage", node("Text", text=str(mana), active=mana != 10),
@@ -49,9 +53,12 @@ def fight(parts=("On", "Effect+On", "On", "Off"), mana=4, cost=4, auto=False,
                 node("AutoSelect", control(SWITCH + ("On" if auto else "Off"))),
                 node("PauseSelect", node("BaseButton_S_Explore_Pause" + ("On" if paused else "Off"))))
     ui = node("UICanvas", node("UIExplore_BottomRight_ver2", root))
-    if fallen is not None:
-        party = [node("StatBase(Clone)", node("Anim", node("HpGauge"),
-                       node("Death", active=i in fallen))) for i in range(1, 8)]
+    if fallen is not None or hp is not None:
+        party = []
+        for i, value in enumerate(hp if hp is not None else [None] * 7, 1):
+            gauge = node("Gauge") if value is None else node("Gauge", hpPercent=value)
+            party.append(node("StatBase(Clone)", node("Anim", node("HpGauge", gauge),
+                              node("Death", active=i in (fallen or ())))))
         line = node("StatIconLine", node("StatBase_Assist(Clone)", node("Anim", node("Death"))),
                     node("StatBase(Clone)", node("Anim", node("Death")), active=False), *party)
         ui["children"].append(node("UIExplore_BottomLeft_ver3", node("Root", node("Bottom", line))))
@@ -85,6 +92,107 @@ class BattleDevice(Replay):
 
 
 class BattleTests(unittest.TestCase):
+    def act(self, bot, tree, now=0, strategy=COLLAPSE):
+        dev = BattleDevice(tree)
+        bot.step(dev, tree, strategy, now, lambda *_: None)
+        return dev.clicks
+
+    def test_hp_from_living_party_only_and_older_bridge(self):
+        for hp, dead, lowest, average, low in [
+                ([100, 100, 0], [3], 100, 100, False),
+                ([50, 100, 100], [], 50, 250 / 3, True),
+                ([51, 100, 100], [], 51, 251 / 3, False),
+                ([62, 78, 0], [3], 62, 70, True),
+                ([62, 79], [], 62, 70.5, False),
+                ([0, 0], [1, 2], None, None, False),
+                ([60, 60, None], [], 60, None, False),
+                ([38, None], [], 38, None, True),
+                ([False, -1, 101, "0"], [], None, None, False),
+                (None, [1], None, None, False)]:
+            hud = b.read_battle(fight(hp=hp, fallen=dead))
+            self.assertEqual((hud.fallen, hud.lowest_hp, hud.average_hp, hud.low_hp),
+                             (tuple(dead), lowest, average, low), hp)
+
+    def test_low_hp_and_new_loss_break_hold_without_lowering_requirements(self):
+        for change in [dict(hp=[50, 100]), dict(hp=[70, 70]), dict(fallen=[1])]:
+            bot = b.BattleController(reserve_for_shield=True)
+            bot.casts = 1
+            self.assertEqual(self.act(bot, fight(markers=3, hp=[100, 100])), [])
+            self.assertEqual(bot.hold_until, 6)
+            self.assertEqual(self.act(bot, fight(markers=2, **change), 1), [BACK])
+            self.assertEqual(bot.hold_until, 0)
+            self.assertEqual(self.act(bot, fight(preview="崩坏", **change), 1.3), [CENTER])
+        for opts in [dict(enabled=False), dict(mana=3), dict(parts=("On", "On"))]:
+            self.assertFalse(self.act(b.BattleController(), fight(hp=[10], **opts)))
+
+    def test_healing_overrides_revive_saving_and_unsafe_preview(self):
+        bot = b.BattleController(allow_revive=True)
+        quiet = dict(fallen=[1], hp=[0, 100, 100])
+        hurt = dict(fallen=[1], hp=[0, 35, 100])
+        self.assertEqual(self.act(bot, fight(**quiet)), [])
+        self.assertTrue(bot.saving_for_revive)
+        self.assertEqual(self.act(bot, fight(**hurt), 1), [BACK])
+        self.assertFalse(bot.saving_for_revive)
+        self.assertEqual(self.act(bot, fight(preview="崩坏", **hurt), 2), [CENTER])
+        self.assertEqual(self.act(bot, fight(mana=6, **quiet), 3), [ASSIST])
+        self.assertEqual(self.act(bot, fight(mana=6, preview="复活", **hurt), 4), [CANCEL])
+        self.assertEqual(self.act(bot, fight(mana=6, **hurt), 5), [BACK])
+        self.assertTrue(bot.allow_revive)
+
+    def test_front_only_if_explicitly_free_and_usable(self):
+        for price in [3, None, "", "?", "0/3", -1]:
+            self.assertFalse(self.act(b.BattleController(), fight(mana=0, front_cost=price)))
+        for opts in [dict(front_parts=("Off", "Effect")), dict(front_enabled=False),
+                     dict(paused=True), dict(loading=True), dict(preview="其他")]:
+            self.assertFalse(self.act(b.BattleController(), fight(mana=0, front_cost=0, **opts)))
+        self.assertFalse(self.act(b.BattleController(), fight(auto=True, front_cost=0), strategy=AUTO))
+        self.assertEqual(self.act(b.BattleController(), fight(auto=True, front_cost=0)), [SWITCH + "On"])
+
+    def test_free_front_is_generic_and_once_per_discount(self):
+        bot = b.BattleController()
+        free = fight(mana=0, front_cost=0, front_parts=("Effect+On", "Off"))
+        preview = fight(mana=0, front_cost=0, preview="任意前排水晶", portraits=1)
+        for i, (tree, expected) in enumerate([
+                (free, [FRONT]), (preview, [CENTER]), (preview, []), (free, []),
+                (fight(mana=0, front_cost=None), []), (free, []),
+                (fight(mana=0, front_cost=3), []), (free, [FRONT]), (preview, [CENTER])]):
+            self.assertEqual(self.act(bot, tree, i), expected, i)
+        self.assertEqual((bot.casts, bot.front_casts), (0, 2))
+
+    def test_free_front_rechecks_preview_and_strategy(self):
+        for price, name, portraits, mode in [(3, "烈风", 2, COLLAPSE), (None, "烈风", 2, COLLAPSE),
+                                             (0, "", 2, COLLAPSE), (0, "烈风", 0, COLLAPSE),
+                                             (0, "烈风", 2, AUTO)]:
+            bot = b.BattleController()
+            self.assertEqual(self.act(bot, fight(front_cost=0)), [FRONT])
+            preview = fight(front_cost=price, preview=name, portraits=portraits)
+            self.assertEqual(self.act(bot, preview, 1, mode), [CANCEL])
+            self.assertEqual((bot.casts, bot.front_casts), (0, 0))
+            self.assertEqual(self.act(bot, fight(), 2), [BACK])
+
+    def test_free_front_never_delays_urgent_back_or_available_resurrection(self):
+        for tree in [fight(front_cost=0, mana=6), fight(front_cost=0, shield=True),
+                     fight(front_cost=0, hp=[46]), self.timed("00:10", front_cost=0)]:
+            bot = b.BattleController(reserve_for_shield=True)
+            bot.casts = 1
+            self.assertEqual(self.act(bot, tree), [BACK])
+        bot = b.BattleController()
+        self.assertFalse(self.act(bot, self.pair_frame(front_cost=0)))
+        self.assertEqual(self.act(bot, self.pair_frame(front_cost=0), 2), [BACK])
+        bot = b.BattleController(allow_revive=True)
+        self.assertEqual(self.act(bot, fight(fallen=[3], mana=6, front_cost=0)), [ASSIST])
+
+    def test_free_front_during_hold_preserves_mana_target_and_back_count(self):
+        for boss in (True, False):
+            bot = b.BattleController(reserve_for_shield=boss, allow_revive=not boss)
+            bot.casts = 1
+            args = dict(markers=2) if boss else dict(fallen=[1])
+            self.assertEqual(self.act(bot, fight(front_cost=0, **args)), [FRONT])
+            self.assertEqual(self.act(bot, fight(front_cost=0, preview="烈风", **args), .5), [CENTER])
+            self.assertEqual((bot.casts, bot.front_casts), (1, 1))
+            self.assertEqual(self.act(bot, fight(mana=5, **args), 1), [])
+            self.assertEqual(self.act(bot, fight(mana=6, **args), 2), [BACK if boss else ASSIST])
+
     def test_ignore_boss_spawn_and_break_animation(self):
         self.assertFalse(b.read_battle(fight(markers=3, shield="spawn")).shield)
         self.assertTrue(b.read_battle(fight(markers=2, shield="start")).shield)
@@ -93,8 +201,8 @@ class BattleTests(unittest.TestCase):
 
     def test_reserve_one_cast_before_first_shield_then_spend(self):
         frames = [fight(markers=3, mana=6), fight(preview="崩坏"),
-                  fight(markers=3, mana=4), fight(markers=3, mana=7),
-                  fight(markers=3, mana=8), fight(preview="崩坏"),
+                  fight(markers=3, mana=4), fight(markers=3, mana=5),
+                  fight(markers=3, mana=6), fight(preview="崩坏"),
                   fight(markers=2, mana=4), fight(markers=2, mana=4, shield=True),
                   fight(preview="崩坏", shield=True), fight(markers=1, mana=4), fight(preview="崩坏")]
         self.assertEqual(b.read_battle(frames[0]).markers, 3)
@@ -109,21 +217,23 @@ class BattleTests(unittest.TestCase):
         self.assertEqual(bot.casts, 4)
         self.assertEqual(sum("紫盾已出现" in s for s in logs), 1)
 
-    def test_first_dot_reserves_even_with_two_charges_until_shield_or_cap(self):
-        # 第 10 层出现过首个白点消失后 8 点先放，大招动画跨过开盾时刻，水晶暂时不可点。
-        for last in [fight(markers=2, mana=8, shield=True), fight(markers=2, mana=10),
-                     fight(markers=0, mana=9), self.timed("00:10", markers=2, mana=8)]:
+    def test_first_dot_never_raises_the_six_mana_cap(self):
+        for last in [fight(markers=2, mana=4, shield=True), fight(markers=2, mana=6),
+                     fight(markers=2, mana=7), fight(markers=2, mana=10),
+                     fight(markers=0, mana=4), self.timed("00:10", markers=2, mana=4)]:
             bot = b.BattleController(reserve_for_shield=True)
             bot.casts = 1
             logs = []
-            for t in [fight(markers=3, mana=4), fight(markers=2, mana=8), fight(markers=2, mana=9)]:
+            for t in [fight(markers=3, mana=4), fight(markers=2, mana=5)]:
                 dev = BattleDevice(t)
                 bot.step(dev, t, COLLAPSE, 0, logs.append)
                 self.assertFalse(dev.clicks)
-            self.assertEqual(sum("已过首个白点" in s for s in logs), 1)
+                self.assertEqual(bot.hold_until, 6)
+            self.assertEqual(len(logs), 1)
             dev = BattleDevice(last)
             bot.step(dev, last, COLLAPSE, 1, logs.append)
             self.assertEqual(dev.clicks, [BACK])
+            self.assertEqual(bot.hold_until, 0)
 
     def test_shield_never_bypasses_skill_conditions(self):
         bot = b.BattleController(reserve_for_shield=True)

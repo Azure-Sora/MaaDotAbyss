@@ -16,7 +16,8 @@ TaskPage {
     key: version
     title: "深渊探索"
     summary: (old ? "旧版深渊" : "刷新版  ·  禁踏领域") + (app.overview.scene === "Home"
-        ? "  ·  请先打开深渊入口" : old ? "  ·  检查点出发或接手地图" : "  ·  难度 1")
+        ? "  ·  请先打开深渊入口" : old ? "  ·  检查点出发或接手地图"
+        : app.overview.scene === "Nether" ? "  ·  沿用当前地图难度" : "  ·  难度 " + cfg.difficulty)
     startText: "开始探索"
     ready: valid
     function save(changes) { return app.save(version, changes) }
@@ -84,9 +85,24 @@ TaskPage {
                     }
                 }
                 OptionRow {
+                    visible: !abyssPage.old
+                    title: "新局难度"
+                    sprite: "elite"
+                    line: false
+                    enabled: !abyssPage.live
+                    Picker {
+                        objectName: "difficulty"
+                        Accessible.name: "刷新版新局难度"
+                        model: ["难度 1", "难度 2"]
+                        implicitWidth: abyssPage.shell.narrow ? 113 : 125
+                        currentIndex: (abyssPage.cfg.difficulty ?? 1) - 1
+                        onActivated: function(i) { abyssPage.save({difficulty: i + 1}) }
+                    }
+                }
+                OptionRow {
                     title: abyssPage.old ? "检查点与目标层" : "目标层数"
                     sprite: "peak"
-                    line: false
+                    line: !abyssPage.old
                     stacked: true
                     enabled: !abyssPage.live
                     FloorRoute {
@@ -122,13 +138,13 @@ TaskPage {
                 OptionRow {
                     title: "战斗策略"
                     sprite: abyssPage.cfg.battle_strategy === "auto" ? "adventure_intercept" : "collapse"
-                    Picker {
+                    StrategyPicker {
                         objectName: abyssPage.live ? "live-strategy" : "battle-strategy"
                         implicitWidth: abyssPage.shell.narrow ? 113 : 125
                         Accessible.name: "战斗策略"
-                        model: Theme.strategies
-                        currentIndex: Theme.strategyIndex(abyssPage.live ? abyssPage.run.strategy : abyssPage.cfg.battle_strategy)
-                        onActivated: function(i) { abyssPage.save({battle_strategy: Theme.strategyKey(i)}) }
+                        app: abyssPage.app
+                        selected: abyssPage.live ? abyssPage.run.strategy : abyssPage.cfg.battle_strategy
+                        onChosen: function(key) { abyssPage.save({battle_strategy: key}) }
                     }
                 }
                 OptionRow {

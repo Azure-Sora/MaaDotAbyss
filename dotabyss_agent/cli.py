@@ -2,7 +2,7 @@
 
 用法:
     python -m dotabyss_agent.cli list
-    python -m dotabyss_agent.cli run <task_id> [--strategy auto|collapse]
+    python -m dotabyss_agent.cli run <task_id> [--strategy auto|collapse|自定义策略名]
     python -m dotabyss_agent.cli run-all [--only id1,id2]
     python -m dotabyss_agent.cli ctl <status|tasks|run|stop|screenshot|logs|quit>
 
@@ -15,11 +15,13 @@ import sys
 
 from .runner import load_tasks, run_selected, select
 from .abyss_battle import BattleStrategy
+from .settings import Preferences
 
 
 def _standalone_run(ids, strategy=None):
     try:
-        results = run_selected(ids, strategy=strategy or BattleStrategy.COLLAPSE)
+        choice = Preferences().resolve_strategy(strategy) if strategy else BattleStrategy.COLLAPSE
+        results = run_selected(ids, strategy=choice)
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -98,8 +100,8 @@ def main():
     p_ctl.add_argument("task_ids", nargs="*", default=[])
     p_ctl.add_argument("--all", action="store_true")
     for p in (p_run, p_all, p_ctl):
-        p.add_argument("--strategy", "--battle-strategy", choices=["collapse", "auto"],
-                       help="迎击战策略，独立运行默认崩坏连打，ctl 默认沿用 GUI")
+        p.add_argument("--strategy", "--battle-strategy",
+                       help="迎击战策略可选 auto、collapse 或自定义名称，独立运行默认崩坏连打，ctl 默认沿用 GUI")
     p_ctl.add_argument("--out", type=str, default="", help="screenshot 保存路径")
     p_ctl.add_argument("--tail", type=int, default=50, help="logs 尾部行数")
     p_ctl.add_argument("--days", type=int, default=None, help="usage 统计近 N 天（默认 30，0=全部）")

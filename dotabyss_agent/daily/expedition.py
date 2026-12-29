@@ -159,14 +159,22 @@ def _open_list(ctx, s):
 
 
 def run(ctx: Session):
-    from .combat import collect_skip, fight
+    from .combat import SKIP_REWARDS, close_skip_reward, collect_skip, fight, pending_skip
     from .navigation import EXPEDITION, home
 
     s = ctx.read()
+    previous = None
     if s.scene != "IdleExploration":
         ctx.click(home(ctx), EXPEDITION, "进入探索队")
-    s = ctx.wait(ready, "探索队", stable=.25)
-    previous = None
+    if s.scene == "IdleExploration" and s.modal == SKIP_REWARDS:
+        confirm = pending_skip(s, DETAIL, "クエストをスキップします。")
+        previous = count("".join(texts(find(confirm, "Box/Contents/Charenge"))))
+        if not previous:
+            raise DailyError("无法核对上次探索扫荡的免费次数，已停下")
+        ctx.log("接续已扫荡的探索任务")
+        s = close_skip_reward(ctx, "IdleExploration", ready)
+    else:
+        s = ctx.wait(ready, "探索队", stable=.25)
     skipped = fought = advanced = 0
     for _ in range(16):
         entry = find(s.ui, "RootUI/UIGroup/" + ENTRY)
@@ -190,16 +198,16 @@ def run(ctx: Session):
         if detail.btn("Popup_ButtonSet3/Button_Skip"):
             ctx.click(detail, "Popup_ButtonSet3/Button_Skip", "跳过已通关任务")
             confirm = ctx.wait(lambda t: t.modal and t.modal != DETAIL, "扫荡确认")
-            collect_skip(ctx, confirm, left)
+            s = collect_skip(ctx, confirm, left)
             skipped += 1
         else:
             ctx.click(detail, "Popup_ButtonSet3/Button_Confirm", "未开放扫荡，首次出击")
             if not fight(ctx):
                 raise DailyError("探索挑战失败，停止重复出击")
             fought += 1
+            s = ctx.wait(ready, "返回探索队", stable=.25)
         previous = left
         advanced += int(chosen.amount == 3)
-        s = ctx.wait(ready, "返回探索队", stable=.25)
     else:
         raise DailyError("探索次数异常")
     return f"探索出击 {fought} 次，扫荡 {skipped} 次，完成高级任务 {advanced} 项"

@@ -49,7 +49,7 @@ class AbyssLedger:
     coins: int                # 与 boss 层续关的継続券是两种东西（用户指认 2026-09-03）
     buffs: dict = field(default_factory=dict)   # 各色总等级，升级也计入 Combo
     quota: dict = field(default_factory=dict)   # color -> 总等级目标
-    carry_cap: int = 10        # 难度 1，持码浮层实测值优先
+    carry_cap: int = 10        # 两档难度均为 10，持码浮层实测值优先
     target_floor: int = FINAL_FLOOR
     hp_lost_pct: int = 0        # 自上次战斗累计事件扣血（百分比点数）
     grant_ack_pending: str | None = None  # 等待确认的代码名称，避免重复计数

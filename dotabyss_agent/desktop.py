@@ -10,8 +10,10 @@ from PySide6.QtQuick import QQuickImageProvider
 
 from . import modelstore, runner, usage
 from .abyss_ui import read_map
+from .battle_plans import BattleStrategy, PlanState
 from .device_bridge import bridge_info, bridge_post, read_overview
 from .engine import Busy, RunEngine, _Cancelled
+from .strategy_editor import editor_specs, simulate
 from .telemetry import map_nodes
 
 
@@ -95,6 +97,7 @@ class Desktop(QObject):
         self._serial = 0
         self._revision = -1
         self._run = {}
+        self._trial = None
         self._recent = []
         self._records = engine.history()
         self._today = date.today()
@@ -135,6 +138,51 @@ class Desktop(QObject):
     @Property("QVariantMap", notify=optionsChanged)
     def options(self):
         return {"daily": self.prefs.daily, **self.prefs.abyss}
+
+    @Property("QVariantList", notify=optionsChanged)
+    def strategies(self):
+        items = [dict(id=s.value, name=s.label, builtin=True) for s in BattleStrategy]
+        items.extend(dict(p.export(), builtin=False) for p in self.prefs.plans.values())
+        for item in items:
+            item["uses"] = self.prefs.strategy_uses(item["id"])
+        return items
+
+    @Property("QVariantMap", constant=True)
+    def strategySpecs(self):
+        return editor_specs()
+
+    @Property(str, constant=True)
+    def strategyError(self):
+        return self.prefs.plan_error
+
+    @Slot("QVariantMap", result=str)
+    def saveStrategy(self, data):
+        try:
+            plan = self.engine.save_plan(data)
+        except (ValueError, Busy, OSError) as exc:
+            self.notice.emit(str(exc))
+            return ""
+        self.optionsChanged.emit()
+        return plan.value
+
+    @Slot(str, result=bool)
+    def deleteStrategy(self, key):
+        try:
+            self.engine.delete_plan(key)
+        except (ValueError, Busy, OSError) as exc:
+            self.notice.emit(str(exc))
+            return False
+        self.optionsChanged.emit()
+        return True
+
+    @Slot(str, "QVariantMap", str, result="QVariantMap")
+    def trialStrategy(self, key, data, operation):
+        plan = self.prefs.plans.get(key)
+        if not plan:
+            return {}
+        if operation == "reset" or not self._trial or self._trial.plan != plan:
+            self._trial = PlanState(plan)
+        return simulate(self._trial, data, commit=operation == "cast")
 
     @Property("QVariantMap", notify=runChanged)
     def run(self):

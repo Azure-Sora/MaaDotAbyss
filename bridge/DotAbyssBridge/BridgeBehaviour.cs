@@ -179,7 +179,8 @@ public sealed class BridgeBehaviour : MonoBehaviour
     private void Walk(Transform tr, int depth, StringBuilder sb, ref int count, int maxNodes, int maxDepth, Camera cam)
     {
         count++;
-        sb.Append("{\"name\":\"").Append(Esc(tr.gameObject.name)).Append('"');
+        string name = tr.gameObject.name;
+        sb.Append("{\"name\":\"").Append(Esc(name)).Append('"');
         sb.Append(",\"active\":").Append(tr.gameObject.activeSelf ? "true" : "false");
         var rt = tr.TryCast<RectTransform>();
         if (rt != null)
@@ -191,6 +192,15 @@ public sealed class BridgeBehaviour : MonoBehaviour
         var tmp = tr.GetComponent<TMPro.TMP_Text>();
         if (tmp != null && !string.IsNullOrEmpty(tmp.text))
             sb.Append(",\"text\":\"").Append(Esc(tmp.text)).Append('"');
+
+        // 头像血条的 RectTransform 宽度固定。只导出可见 HpGauge/Gauge 的实际填充，
+        // 与同一帧的连锁费用一起读，避免在出招前另抓一张整屏图。
+        if (name == "Gauge" && tr.parent != null && tr.parent.name == "HpGauge")
+        {
+            var bar = tr.GetComponent<Image>();
+            if (bar != null && bar.isActiveAndEnabled && bar.type == Image.Type.Filled)
+                sb.Append(",\"hpPercent\":").Append(Mathf.RoundToInt(bar.fillAmount * 100f));
+        }
 
         var btn = tr.GetComponent<Button>();
         if (btn != null)

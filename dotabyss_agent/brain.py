@@ -4,11 +4,11 @@ import json
 import re
 import time
 
-import cv2
 import numpy as np
 from openai import OpenAI
 
 from .config import MAX_COMPLETION_TOKENS
+from .images import encode_png
 from .modelstore import store
 from . import usage
 
@@ -70,10 +70,11 @@ class Brain:
 
     @staticmethod
     def _image_part(frame_bgr: np.ndarray) -> dict:
-        ok, encoded = cv2.imencode(".png", frame_bgr)
-        if not ok:
-            raise BrainError("画面编码失败")
-        b64 = base64.b64encode(encoded).decode("ascii")
+        try:
+            png = encode_png(frame_bgr)
+        except (ValueError, RuntimeError) as exc:
+            raise BrainError("画面编码失败") from exc
+        b64 = base64.b64encode(png).decode("ascii")
         return {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}
 
     @staticmethod

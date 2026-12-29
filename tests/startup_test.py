@@ -22,6 +22,18 @@ with patch("dotabyss_agent.desktop.bridge_info", return_value=None):
 
 
 class StartupTest(unittest.TestCase):
+    def test_smoke_no_qml_errors_at_shutdown(self):
+        with tempfile.TemporaryDirectory(prefix="dotabyss-smoke-") as d:
+            env = dict(os.environ, DOTABYSS_LOCAL_DIR=d, DOTABYSS_GAME_DIR=d, PYTHONUTF8="1",
+                       QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
+                       QT_FORCE_STDERR_LOGGING="1", QML_DISABLE_DISK_CACHE="1")
+            result = subprocess.run([sys.executable, "-B", str(ROOT / "run_gui.py"), "--smoke-test"],
+                                    cwd=d, env=env, capture_output=True, timeout=40)
+            log = result.stderr.decode("utf-8", "replace")
+            self.assertEqual(result.returncode, 0, log)
+            self.assertNotRegex(log, r"TypeError|ReferenceError|Binding loop|Cannot open:")
+            self.assertFalse((Path(d) / "ctl.json").exists())
+
     def test_start_activate_and_quit(self):
         with tempfile.TemporaryDirectory(prefix="dotabyss-ui-") as d, \
                 patch.object(control, "CTL_FILE", Path(d) / "ctl.json"):

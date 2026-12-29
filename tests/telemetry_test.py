@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from abyss_battle_test import BACK, CENTER, COLLAPSE, BattleDevice, fight
+from abyss_battle_test import BACK, CENTER, COLLAPSE, FRONT, BattleDevice, fight
 from abyss_refresh_test import AbyssLedger, Replay, frame, map_frame, node
 from abyss_send_test import BoxDevice, box
 from dotabyss_agent import abyss, abyss_battle, abyss_ui, desktop, device_bridge, telemetry
@@ -132,6 +132,24 @@ class ViewTests(unittest.TestCase):
             self.assertEqual(self.view["sent"], 1)
             abyss._send_items(BoxDevice(box(0, empty=True), map_frame(10)), Mock())
             self.assertEqual(self.view["sent"], 1)
+
+    def test_battle_hud_separates_free_front_and_healing_back(self):
+        dev = BattleDevice(fight(mana=4, front_cost=0, hp=[100, 100]),
+                           fight(mana=4, front_cost=0, preview="烈风", portraits=2),
+                           fight(mana=4, markers=2, hp=[45, 100]),
+                           fight(mana=4, preview="崩坏", portraits=4),
+                           frame(scene="ExplorarionNetherResult"))
+        with patch.object(abyss_battle, "time") as clock:
+            clock.monotonic.side_effect = itertools.count(0, .1)
+            self.assertEqual(abyss_battle.play_battle(dev, COLLAPSE, log=Mock(), reserve_for_shield=True), 1)
+        self.assertEqual(dev.clicks, [FRONT, CENTER, BACK, CENTER])
+        self.assertTrue(self.events[1]["freeFront"])
+        self.assertEqual(self.events[1]["casts"], 0)
+        self.assertNotEqual(self.events[1]["members"], 2)
+        self.assertTrue(self.events[2]["lowHp"])
+        self.assertEqual(self.events[2]["lowestHp"], 45)
+        self.assertEqual(self.view["battle"]["frontCasts"], 1)
+        self.assertEqual(self.view["casts"], 1)
 
     def test_battle_hud_updates_and_end_without_new_inputs(self):
         result = frame(scene="ExplorarionNetherResult")

@@ -25,7 +25,9 @@ QtObject {
     readonly property color blue: "#8abefc"
     readonly property color lilac: "#ceafff"
     readonly property int radius: 8
-    readonly property var strategies: ["自动战斗", "崩坏连打"]
+    function slotColor(slot) {
+        return slot === "assist" ? gold : slot === "back" ? blue : red
+    }
     readonly property var codes: [
         { id: "safe", name: "蓝", tint: "#76baff" },
         { id: "rush", name: "红", tint: "#ff888f" },
@@ -61,8 +63,6 @@ QtObject {
         const m = Math.floor(seconds / 60)
         return (m ? m + " 分 " : "") + (seconds % 60) + " 秒"
     }
-    function strategyIndex(key) { return key === "collapse" ? 1 : 0 }
-    function strategyKey(i) { return i === 1 ? "collapse" : "auto" }
     function number(value) {
         return value == null ? "—" : String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
     }

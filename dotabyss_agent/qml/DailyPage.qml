@@ -160,15 +160,15 @@ TaskPage {
                     spacing: 8
                     Relic { name: "collapse"; size: 24 }
                     LabelText { text: "迎击战策略"; font.pixelSize: 13; Layout.fillWidth: true }
-                    Picker {
+                    StrategyPicker {
                         objectName: "daily-strategy"
                         implicitWidth: dailyPage.shell.narrow ? 113 : 125
                         implicitHeight: 33
                         enabled: !dailyPage.live
                         Accessible.name: "迎击战战斗策略"
-                        model: Theme.strategies
-                        currentIndex: Theme.strategyIndex(dailyPage.live ? dailyPage.run.strategy : dailyPage.cfg.strategy)
-                        onActivated: function(i) { dailyPage.app.save("daily", {strategy: Theme.strategyKey(i)}) }
+                        app: dailyPage.app
+                        selected: dailyPage.live ? dailyPage.run.strategy : dailyPage.cfg.strategy
+                        onChosen: function(key) { dailyPage.app.save("daily", {strategy: key}) }
                     }
                 }
             }

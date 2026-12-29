@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import re
 
-from .combat import fight
+from .combat import clear_rewards, fight
 from .navigation import adventure
 from .ui import DailyError, Session, button, children, count, find, text, texts
 
@@ -47,6 +47,21 @@ def list_ready(s):
 
 
 def open_today(ctx):
+    s = ctx.read()
+    if s.scene == "UnionRequest" and s.modal == "Popup_ClearRewards":
+        stack = [p["name"].removesuffix("(Clone)") for p in s.popups[:-1]]
+        if stack == [SWEEP]:
+            stage = text(find(s.popups[0], "Box/Contents/StageInfo/TextTitle"))
+        elif stack == [DETAIL, SWEEP]:
+            # 战败后扫荡上一关，列表显示的是详情中的当前关。
+            stage = text(find(s.popups[0], "Box/Contents/L/StageInfo/TitleArea/TextTitle"))
+        else:
+            raise DailyError("无法核对势力周回来源，已停下")
+        matches = [card.name for card in forces(s).values() if card.stage == stage]
+        if len(matches) != 1:
+            raise DailyError(f"未找到结算中的势力关卡 {stage}，已停下")
+        ctx.log(f"接续 {stage} 周回结算")
+        return after_attempt(ctx, swept=matches[0])
     s = adventure(ctx)
     entry = find(s.ui, "RootUI/UIGroup/Scene_QuestTop/ButtonGroup/Button_Reinforcement")
     # 读游戏激活的星期页签。周末两个自然日共用同一个按钮。
@@ -98,16 +113,18 @@ def sweep(ctx: Session, s, card, *, previous=False):
     ctx.click(s, CONFIRM, f"周回 {expected} ×{card.left}")
 
 
-def after_attempt(ctx, *, require_reward=False):
-    from .combat import clear_rewards
-    if require_reward:
-        clear_rewards(ctx)
-    s = ctx.wait(lambda v: list_ready(v) or v.modal == "Popup_ClearRewards",
-                 "返回势力列表", timeout=35, stable=.35)
-    if s.popup:
-        clear_rewards(ctx)
-        s = ctx.wait(list_ready, "领取后返回势力列表", stable=.3)
-    return s
+def after_attempt(ctx, *, swept=None):
+    if swept:
+        def exhausted(v):
+            card = forces(v).get(swept) if list_ready(v) else None
+            return card and card.left == 0
+
+        return clear_rewards(ctx, "UnionRequest", exhausted)
+    s = ctx.wait(lambda v: list_ready(v) or (v.scene == "UnionRequest"
+                 and v.modal == "Popup_ClearRewards"), "返回势力列表", timeout=35, stable=.35)
+    if not s.popup:
+        return s
+    return clear_rewards(ctx, "UnionRequest", list_ready)
 
 
 def finish_country(ctx, s, name, *, failed=False):
@@ -127,9 +144,7 @@ def finish_country(ctx, s, name, *, failed=False):
                 ctx.click(s, "Popup_ButtonSet2/Button_SkipMode", "战败后改为周回上一关")
                 s = ctx.wait(lambda v: v.modal == SWEEP and v.btn(CONFIRM), "周回", stable=.2)
             sweep(ctx, s, card, previous=not direct)
-            s = after_attempt(ctx, require_reward=True)
-            if name not in forces(s) or forces(s)[name].left != 0:
-                raise DailyError(f"{card.stage} 周回后次数未清零，已停止重复操作")
+            s = after_attempt(ctx, swept=name)
             swept += card.left
             ctx.log(f"{card.stage} 周回后剩余 0 次")
             break

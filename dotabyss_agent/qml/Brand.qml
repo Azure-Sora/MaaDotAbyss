@@ -16,9 +16,9 @@ RowLayout {
     ColumnLayout {
         spacing: 1
         LabelText {
-            text: "DotAbyss"
+            text: Qt.application.name
             color: Theme.cream
-            font.pixelSize: brand.compact ? 19 : 21
+            font.pixelSize: brand.compact ? 15 : 18
             font.weight: Font.Bold
             font.family: "Segoe UI"
         }
@@ -27,7 +27,7 @@ RowLayout {
             font.family: "Segoe UI"
             font.weight: Font.DemiBold
             font.pixelSize: 9
-            font.letterSpacing: brand.compact ? 1.1 : 1.4
+            font.letterSpacing: brand.compact ? 0.7 : 1.4
             color: Theme.muted
         }
     }

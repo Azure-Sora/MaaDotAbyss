@@ -37,8 +37,8 @@ def dump_event(device, led: Ledger, tag: str, log=print) -> Path:
     base.with_suffix(".tree.json").write_text(
         json.dumps(tree, ensure_ascii=False, indent=1), encoding="utf-8")
     try:
-        import cv2
-        cv2.imwrite(str(base.with_suffix(".png")), device.screenshot())
+        from dotabyss_agent.control import save_frame
+        save_frame(device.screenshot(), base.with_suffix(".png"))
     except Exception as e:
         log(f"  [dump] 截图失败: {e}")
 
@@ -108,7 +108,7 @@ def main():
     brain = optional_brain(args.provider, args.allow_rescue, args.mode.task_id)
     if args.action == "continue" and not _event_overlay_present(d.ui_tree(max_nodes=30000)):
         raise A.AbyssStop("请先打开要继续处理的事件")
-    led = prepare_run(d, args.mode, args.start_floor, args.target, args.quota)
+    led = prepare_run(d, args.mode, args.start_floor, args.target, args.quota, difficulty=args.difficulty)
     if args.action == "continue":
         r = choose_and_settle(d, led, brain, args.title)
         print(f"[choose] → {r}")

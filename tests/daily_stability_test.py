@@ -124,8 +124,8 @@ def sweep(stage, left, value):
     return s
 
 
-def reward(modal="Popup_ClearRewards", close="FullScreenCloseButton"):
-    s = screen("Home", modal)
+def reward(modal="Popup_ClearRewards", close="FullScreenCloseButton", *, scene="Home"):
+    s = screen(scene, modal)
     put(s.popup, "Box/Parent/Frame/Back/Next")
     put(s.popup, close, enabled=True)
     return s
@@ -215,7 +215,9 @@ class DailyTests(unittest.TestCase):
         empty, full = screen(home=True), screen(home=True)
         put(put(empty.front, rewards.CHEST, enabled=True), "RewardsEmpty")
         put(put(full.front, rewards.CHEST, enabled=True), "RewardsCharge")
-        self.assertIn("暂无", rewards.idle(context(empty)))
+        ctx = context(empty, reward("Popup_Rewards", "FullScreenButton"), empty)
+        self.assertIn("已收取", rewards.idle(ctx))
+        self.assertEqual(ctx.steps, 2)
         prompt = screen(modal="Popup_Confirm_Button2")
         put(prompt.popup, "Box/TextTitle", "自動分解確認")
         put(prompt.popup, "Button_Confirm", "分解する", enabled=True)
@@ -248,7 +250,8 @@ class DailyTests(unittest.TestCase):
             put(diff, "ValueAfter", "2")
             put(start.popup, forces.CONFIRM, enabled=True)
             ctx = context(first, force_detail(3), start, force_card(55, left), force_detail(left),
-                          sweep(54, left, 1), sweep(54, left, left), reward(), force_card(55, 0))
+                          sweep(54, left, 1), sweep(54, left, left),
+                          reward(scene="UnionRequest"), force_card(55, 0))
             with patch.object(forces, "fight", return_value=False) as fight:
                 _, won, lost, swept = forces.finish_country(ctx, first, "List_Country_A")
             self.assertEqual((won, lost, swept), (0, 1, left))
@@ -257,7 +260,8 @@ class DailyTests(unittest.TestCase):
 
     def test_cleared_force_only_sweeps(self):
         first = force_card(80, 3)
-        ctx = context(first, sweep(80, 3, 1), sweep(80, 3, 3), reward(), force_card(80, 0))
+        ctx = context(first, sweep(80, 3, 1), sweep(80, 3, 3),
+                      reward(scene="UnionRequest"), force_card(80, 0))
         with patch.object(forces, "fight") as fight:
             self.assertEqual(forces.finish_country(ctx, first, "List_Country_A")[1:], (0, 0, 3))
         fight.assert_not_called()

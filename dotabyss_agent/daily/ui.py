@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
-from ..abyss_battle import BattleStrategy
+from ..battle_plans import BattleStrategy, Strategy
 from ..device_bridge import BridgeError
 from ..ui_tree import loading
 
@@ -76,6 +76,12 @@ def count(value):
     return None
 
 
+def reward_ready(s, modal, target):
+    """只认顶层纯奖励页的翻页提示。掉落格和数值会随动画变化。"""
+    return bool(s.modal == modal and find(s.popup, "Box/Parent/Frame/Back/Next")
+                and s.btn(target))
+
+
 class Screen:
     def __init__(self, tree):
         self.tree = tree
@@ -127,7 +133,7 @@ class Session:
     device: object
     log: Callable = print
     stop_event: object = None
-    strategy: BattleStrategy = BattleStrategy.COLLAPSE
+    strategy: Strategy = BattleStrategy.COLLAPSE
     steps: int = 0
 
     def check(self):
@@ -150,23 +156,26 @@ class Session:
             raise DailyError(f"网络异常，请检查游戏连接 {s.describe()}")
         return s
 
-    def wait(self, test, label, timeout=22, *, stable=0):
+    def wait(self, test, label, timeout=22, *, stable=0, handle_equipment=True):
         """等待期望的下一状态，网络慢只延长本次等待，绝不重发一次性操作。"""
         deadline = time.monotonic() + timeout
         since = None
+        settled_view = None
         handled = None
         while True:
             s = self.read()
             now = time.monotonic()
-            prompt = equipment_notice(s) if self.steps and not s.busy else None
+            prompt = equipment_notice(s) if handle_equipment and self.steps and not s.busy else None
             if prompt:
                 if s.modal != handled:
                     self.click(s, *prompt)
                     handled = s.modal
                 since = None
             elif not s.busy and test(s):
-                if since is None:
-                    since = now
+                # 同一等待可接受多个结果，奖励页和返回列表的稳定时间不能累加。
+                view = s.scene, s.modal
+                if since is None or settled_view != view:
+                    since, settled_view = now, view
                 if now - since >= stable:
                     return s
             else:

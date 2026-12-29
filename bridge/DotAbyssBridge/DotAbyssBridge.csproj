@@ -6,7 +6,7 @@
     <Nullable>disable</Nullable>
     <AssemblyName>DotAbyssBridge</AssemblyName>
     <RootNamespace>DotAbyssBridge</RootNamespace>
-    <Version>0.4.0</Version>
+    <Version>0.5.0</Version>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
     <NoWarn>CS0436;CS0648;CS0109;CS0626;IDE0051;IDE1006</NoWarn>
     <!-- 游戏目录：-p:GameDir=... 或环境变量 DOTABYSS_GAME_DIR；

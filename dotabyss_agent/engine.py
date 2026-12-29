@@ -8,7 +8,6 @@ from copy import deepcopy
 from datetime import datetime
 
 from . import abyss, runner, telemetry
-from .abyss_battle import BattleStrategy
 from .abyss_modes import AbyssMode
 from .device_bridge import BridgeDevice
 from .settings import Preferences, read_json, write_json
@@ -125,16 +124,18 @@ class RunEngine:
     def start_daily(self, ids, strategy=None):
         tasks = runner.select(ids)
         keys = [t.id for t in tasks]
-        choice = BattleStrategy(strategy if strategy is not None else self.prefs.daily["strategy"])
-        self._launch("daily", "清日常", keys, choice, self._daily, (keys, choice))
+        with self._lock:
+            choice = self.prefs.resolve_strategy(strategy if strategy is not None else self.prefs.daily["strategy"])
+            self._launch("daily", "清日常", keys, choice, self._daily, (keys, choice))
         return {"started": keys, "strategy": choice.value}
 
     def start_abyss(self, key):
         mode = AbyssMode(key)
-        cfg = deepcopy(self.prefs.abyss[mode.value])
-        mode.validate(cfg.get("start_floor", 1), cfg["target"])
-        self._launch(mode.value, mode.label, [mode.task_id], BattleStrategy(cfg["battle_strategy"]),
-                     self._abyss, (mode, cfg), cfg["target"])
+        with self._lock:
+            cfg = deepcopy(self.prefs.abyss[mode.value])
+            mode.validate(cfg.get("start_floor", 1), cfg["target"])
+            self._launch(mode.value, mode.label, [mode.task_id], self.prefs.resolve_strategy(cfg["battle_strategy"]),
+                         self._abyss, (mode, cfg), cfg["target"])
 
     def _launch(self, owner, title, ids, strategy, work, args, target=0):
         with self._lock:
@@ -142,10 +143,12 @@ class RunEngine:
                 raise Busy("已有任务正在执行，请等待它结束")
             self._logs.clear()
             self._device = None
+            self._strategy = strategy
             self._cancel = threading.Event()
             self._run = dict(id=str(time.time_ns()), owner=owner, title=title, ids=ids,
                              mode="daily" if owner == "daily" else "abyss",
-                             target=target, strategy=strategy.value, running=True, stopping=False,
+                             target=target, strategy=strategy.value, strategyLabel=strategy.label,
+                             running=True, stopping=False,
                              started=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                              status="running", current=ids[0], results=[], ledger={}, view={},
                              detail="正在连接游戏", duration=0)
@@ -168,13 +171,28 @@ class RunEngine:
             return True
 
     def set_strategy(self, owner, value):
-        choice = BattleStrategy(value)
         with self._lock:
+            choice = self.prefs.resolve_strategy(value)
             active = self._run.get("running") and self._run["owner"] == owner
             self.prefs.set_abyss(owner, {"battle_strategy": choice.value})
             if active:
-                self._run["strategy"] = choice.value
+                self._strategy = choice
+                self._run.update(strategy=choice.value, strategyLabel=choice.label)
                 self._log(f"切换战斗策略 · {choice.label}")
+
+    def _check_editable(self, key):
+        if self._run.get("running") and self._run["strategy"] == key:
+            raise Busy("这套策略正在运行，请先切换策略或等待任务结束")
+
+    def save_plan(self, data):
+        with self._lock:
+            self._check_editable(data.get("id"))
+            return self.prefs.save_plan(data)
+
+    def delete_plan(self, key):
+        with self._lock:
+            self._check_editable(key)
+            self.prefs.delete_plan(key)
 
     def _check(self):
         if self._cancel.is_set():
@@ -247,7 +265,7 @@ class RunEngine:
         def strategy():
             self._check()
             with self._lock:
-                return BattleStrategy(self._run["strategy"])
+                return self._strategy
 
         def log(text):
             self._check()
@@ -259,7 +277,7 @@ class RunEngine:
 
         quota = {k: v for k, v in cfg["quota"].items() if v}
         ledger = abyss.prepare_run(device, mode, cfg.get("start_floor", 1), cfg["target"],
-                                   quota, cfg["carry_cap"], log=log)
+                                   quota, cfg["carry_cap"], log=log, difficulty=cfg.get("difficulty", 1))
         log(f"战斗策略 · {strategy().label}")
         brain = optional_brain(cfg["provider"], cfg["allow_rescue"], mode.task_id, log)
         outcome = abyss.run_to_floor(device, ledger, brain=brain, log=log,

@@ -5,10 +5,10 @@ import time
 import urllib.error
 import urllib.request
 
-import cv2
 import numpy as np
 
 from .config import GAME_DIR
+from .images import decode_png
 
 BRIDGE_JSON = GAME_DIR / "BepInEx" / "bridge.json" if GAME_DIR else None
 DEFAULT_PORT = 27124
@@ -145,7 +145,7 @@ class BridgeDevice:
                 self._check_stop()
             try:
                 png = bridge_post_bytes("screenshot", port=self.port, timeout=2.5 if preview else 30.0)
-                img = cv2.imdecode(np.frombuffer(png, dtype=np.uint8), cv2.IMREAD_COLOR)
+                img = decode_png(png)
                 if img is None:
                     raise BridgeError("截图 PNG 解码失败")
                 self._last_frame = time.monotonic(), img

@@ -11,13 +11,13 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import cv2
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import dotabyss_agent.device_bridge as db
+from dotabyss_agent.images import encode_png
 from dotabyss_agent.device_bridge import BridgeDevice, BridgeError, bridge_info
 
 STATE = {"clicks": [], "buttons": True, "drags": []}
@@ -47,8 +47,7 @@ class MockBridge(BaseHTTPRequestHandler):
         if cmd == "screenshot":
             img = np.zeros((72, 128, 3), np.uint8)
             img[:] = (40, 90, 200)
-            ok, png = cv2.imencode(".png", img)
-            body, ctype = png.tobytes(), "image/png"
+            body, ctype = encode_png(img), "image/png"
             self.send_response(200)
         elif cmd == "click_at":
             STATE["clicks"].append(params)

@@ -289,7 +289,8 @@ Loader {
                             Layout.fillWidth: true
                             font.weight: Font.DemiBold; color: Theme.strong
                             text: (progress.task?.name || "连接游戏") + (progress.battle.active
-                                ? "   ·   能量 " + (progress.battle.mana ?? "—") + "   ·   崩坏 " + progress.battle.casts + " 次" : "")
+                                ? "   ·   能量 " + (progress.battle.mana ?? "—") + "   ·   "
+                                  + (progress.battle.custom ? "连锁 " : "崩坏 ") + progress.battle.casts + " 次" : "")
                         }
                         LabelText { text: meter.position + " / " + meter.goal + " 项"; color: Theme.gold }
                     }

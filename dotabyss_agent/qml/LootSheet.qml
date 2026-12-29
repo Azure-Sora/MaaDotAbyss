@@ -33,7 +33,8 @@ Sheet {
     submitLabel: ""
     LabelText {
         Layout.fillWidth: true
-        text: "已战斗 " + (sheet.report.fights || 0) + " 场   ·   崩坏 " + (sheet.report.casts || 0)
+        text: "已战斗 " + (sheet.report.fights || 0) + " 场   ·   " + (sheet.report.custom ? "连锁 " : "崩坏 ")
+            + (sheet.report.casts || 0)
             + " 次   ·   已寄送 " + (sheet.report.sent || 0) + " 件"
             + (sheet.report.score != null ? "   ·   得分 " + sheet.report.score : "")
         color: Theme.gold

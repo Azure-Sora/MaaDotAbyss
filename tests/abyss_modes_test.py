@@ -200,6 +200,8 @@ class DualTests(unittest.TestCase):
 
     def test_cli(self):
         args = parse_args([])
+        self.assertEqual(args.difficulty, 1)
+        self.assertEqual(parse_args(["--difficulty", "2"]).difficulty, 2)
         self.assertEqual((args.mode, args.start_floor, args.target), (REFRESH, 1, 20))
         args = parse_args("--mode classic --target 150 --start-floor 90 --max-rooms 99".split())
         self.assertEqual((args.mode, args.start_floor, args.target, args.max_rooms), (CLASSIC, 90, 150, 99))
@@ -207,7 +209,8 @@ class DualTests(unittest.TestCase):
         self.assertEqual((args.action, args.mode, args.max_rooms), ("continue", CLASSIC, 12))
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             parse_args(["continue"], event_probe=True)
-        for cmd in ["--target 150", "--mode refresh --start-floor 10",
+        for cmd in ["--difficulty 3", "--mode classic --difficulty 2",
+                    "--target 150", "--mode refresh --start-floor 10",
                     "--mode classic --target 40 --start-floor 90", "--mode classic --start-floor 15"]:
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 parse_args(cmd.split())

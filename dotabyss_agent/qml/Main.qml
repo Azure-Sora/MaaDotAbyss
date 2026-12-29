@@ -20,9 +20,10 @@ ApplicationWindow {
     readonly property alias banner: panorama
     property string pageKey: "daily"
     property string abyssMode: "refresh"
+    property string selectedStrategy: "collapse"
     onPageKeyChanged: if (pageKey === "classic" || pageKey === "refresh") abyssMode = pageKey
     property bool quitAfterStop: false
-    title: "DotAbyss"
+    title: Qt.application.name
     color: Theme.base
     minimumWidth: 930
     minimumHeight: 600
@@ -89,6 +90,7 @@ ApplicationWindow {
                 switch (rootWindow.pageKey) {
                 case "refresh":
                 case "classic": return abyss
+                case "strategies": return strategies
                 case "history": return history
                 case "settings": return settings
                 default: return daily
@@ -100,6 +102,7 @@ ApplicationWindow {
     }
     Component { id: daily; DailyPage { shell: rootWindow } }
     Component { id: abyss; AbyssPage { shell: rootWindow } }
+    Component { id: strategies; StrategyPage { shell: rootWindow } }
     Component { id: history; HistoryPage { shell: rootWindow } }
     Component { id: settings; SettingsPage { shell: rootWindow } }
 
@@ -140,7 +143,7 @@ ApplicationWindow {
     function smokeTest() { validate.start() }
     Timer {
         id: validate
-        property var pages: ["daily", "refresh", "classic", "history", "settings"]
+        property var pages: ["daily", "refresh", "classic", "strategies", "history", "settings"]
         property int step: 0
         property int retries: 40
         repeat: true

@@ -57,6 +57,20 @@ class Replay:
         self.steps.pop(0)
 
 
+CARD = "/PartyNether/Box/Layout_Difficulty/Anim/ChoiceBoxL_Difficulty"
+
+
+def difficulty_page(selected, levels=(1, 2), locked=False, popup=False):
+    cards = []
+    for i, level in enumerate(levels):
+        path = CARD + (f" ({i})" if i else "") + "/Button"
+        cards.append(button(path, node("RootUI", node("Selected", active=level == selected),
+                                       node("Info", node("TextTitle", text=f"難易度：{level}")),
+                                       node("Parts", node("Inactive", active=locked and level == 2)))))
+    return frame(*cards, button(a._DIFFICULTY), node("Popup_Error(Clone)", active=popup),
+                 scene="PartyNether")
+
+
 class RefreshTests(unittest.TestCase):
     def setUp(self):
         clock = patch.object(a, "time").start()
@@ -67,7 +81,7 @@ class RefreshTests(unittest.TestCase):
 
     def test_entry(self):
         steps = [frame(button(a._START), scene="NetherTop"),
-                 frame(button(a._DIFFICULTY), node("TextTitle", text="難易度：1")),
+                 difficulty_page(1),
                  frame(button(a._DEPLOY)), frame(button(a._SKIP)),
                  frame(button(a._USE), node("Text", text="1倍")),
                  frame(button(a._PARTY), node("Text", text="1倍")), map_frame()]
@@ -81,6 +95,38 @@ class RefreshTests(unittest.TestCase):
             with self.assertRaises(a.AbyssStop):
                 a._use_ticket(dev, self.log)
             self.assertFalse(dev.clicks)
+
+    def test_difficulty_by_title_and_selected_marker(self):
+        for initial, target, levels, expected in [
+                (1, 2, (1, 2), [CARD + " (1)/Button"]),
+                (2, 1, (1, 2), [CARD + "/Button"]),
+                (1, 2, (2, 1), [CARD + "/Button"]),
+                (2, 2, (1, 2), []), (1, 1, (1,), [])]:
+            with self.subTest(initial=initial, target=target, levels=levels):
+                pages = [difficulty_page(initial, levels)]
+                if expected:
+                    pages.append(difficulty_page(target, levels))
+                dev = Replay(*pages, frame(button(a._DEPLOY)), frame(button(a._USE), node("Text", text="1倍")),
+                             map_frame())
+                a.enter_run(dev, log=self.log, difficulty=target)
+                self.assertEqual(dev.clicks, expected + [a._DIFFICULTY, a._DEPLOY, a._USE])
+                a.enter_run(dev, log=self.log, difficulty=3-target)
+                self.assertEqual(dev.clicks, expected + [a._DIFFICULTY, a._DEPLOY, a._USE])
+
+    def test_difficulty_not_verified_never_confirms(self):
+        for page in (difficulty_page(1, (1,)), difficulty_page(1, locked=True),
+                     difficulty_page(2, popup=True), difficulty_page(2, (2, 2))):
+            dev = Replay(page)
+            with self.assertRaises(a.AbyssStop):
+                a.enter_run(dev, log=self.log, difficulty=2)
+            self.assertFalse(dev.clicks)
+        dev = Replay(difficulty_page(1), difficulty_page(1))
+        with self.assertRaises(a.AbyssStop):
+            a.enter_run(dev, log=self.log, difficulty=2)
+        self.assertEqual(dev.clicks, [CARD + " (1)/Button"])
+        for invalid in (0, 3, True, "2"):
+            with self.assertRaises(a.AbyssStop):
+                a.enter_run(Replay(), difficulty=invalid)
 
     def test_wait_for_loaded_state(self):
         dev = Mock()
