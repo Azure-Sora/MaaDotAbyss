@@ -7,12 +7,25 @@ from dotabyss_agent.abyss_modes import AbyssMode
 
 POPUP = "/PopupService/NormalRoot/Popup_NetherEvent(Clone)"
 CONFIRM = POPUP + "/Anim/ButtonSet/Button_Confirm"
+REWARD = "/PopupService/NormalRoot/Popup_NetherRewards(Clone)/Box/Parent/FullScreenCloseButton"
+HINT = "/PopupService/NormalRoot/Popup_HintBoxNetherEvent(Clone)/Anim/FullScreenCloseButton"
 DOORS = [("打开智慧之门", "浸食率30上昇"), ("打开力量之门", "HP30%減少"),
          ("打开财富之门", "アビスコイン50個消費"), ("打开生命之门", "特殊なバトル開始")]
 
 
 def path(i):
     return f"{POPUP}/Anim/Contnet/Choice/Choice{i}/Button"
+
+
+def result_layer(close=HINT, text="确认后继续", enabled=True):
+    return node(close.split("/")[3], button(close, enabled=enabled),
+                node("Next", node("Text", text=text)))
+
+
+def result_frame(*layers):
+    tree = map_frame(12, 85, unlocked=False)
+    tree["canvases"][1]["children"].extend(layers)
+    return tree
 
 
 def event(cards=DOORS, *, selected=None, hidden=(), disabled=(), skip=False, offset=0):
@@ -83,6 +96,72 @@ class EventTests(unittest.TestCase):
                 self.assertEqual(d.clicks, [(190, 401), CONFIRM])
                 self.assertEqual((self.led.erosion, self.led.hp_lost_pct, self.led.coins), (80, 0, 286))
                 self.assertIn("特殊战斗", self.logs[0])
+
+    def test_reward_then_translated_result(self):
+        # 9F 回收物资。选择卡和结果正文仍用日文效果，翻页提示已汉化。
+        cards = [("确认\n周围地形", "HP40%減少 アビスコード獲得"),
+                 ("回收\n遗留物资", "侵食率10上昇 アビスコイン60獲得"),
+                 ("为后来者\n留下物资", "アビスコイン30個消費 アイテム獲得")]
+        for prompt in ("确认后继续", "確認して次へ", ""):
+            with self.subTest(prompt=prompt):
+                reward = event(cards, selected=2)
+                reward["canvases"][1]["children"].append(result_layer(REWARD, prompt))
+                hint = result_frame(result_layer(text=prompt))
+                d = EventDevice(event(cards), event(cards, selected=2), reward, hint, map_frame(9, 70))
+                self.led = AbyssMode.REFRESH.planner.AbyssLedger(8, 60, 0, 441, target_floor=10)
+                self.play(d)
+                self.assertEqual(d.clicks, [(490, 401), CONFIRM, REWARD, HINT])
+                self.assertEqual((self.led.erosion, self.led.coins, self.led.hp_lost_pct), (70, 501, 0))
+
+    def test_resume_result_without_replaying_event(self):
+        d = EventDevice(result_frame(result_layer()), map_frame(12, 85))
+        self.clock.monotonic.side_effect = lambda: d.now
+        self.clock.sleep.side_effect = d.advance
+        state = a.run_to_floor(d, self.led, log=self.logs.append, max_rooms=0)
+        self.assertEqual(state["rooms"], 0)
+        self.assertEqual(d.clicks, [HINT])
+        self.assertEqual(self.led.erosion, 85)
+
+    def test_prepare_run_restores_codes_after_draining_results(self):
+        ready = map_frame(12, 85)
+        ready["canvases"][1]["children"].append(button("/Map/Button_AbyssCode"))
+        inventory = result_frame(node("Popup_NetherAbyssCodeList(Clone)",
+            node("Tab3", node("Selected_Tab")), node("Amount_AbyssCode", node("Text", text="1/10")),
+            node("CellView(Clone)", node("AbyssCode", node("AbyssCodeName", node("Text", text="护盾")))),
+            node("Text", text="请选择要替换的\n深渊代码。", active=False),
+            button(a._CODE_LIST + "Button_Close")))
+        d = EventDevice(result_frame(result_layer(REWARD)), result_frame(result_layer()), ready, inventory, ready)
+        self.clock.monotonic.side_effect = lambda: d.now
+        self.clock.sleep.side_effect = d.advance
+        with patch.dict(a.CODE_COLORS):
+            led = a.prepare_run(d, AbyssMode.REFRESH, 1, 20, {}, log=self.logs.append)
+        self.assertEqual(d.clicks, [REWARD, HINT, "/Map/Button_AbyssCode", a._CODE_LIST + "Button_Close"])
+        self.assertEqual((led.levels, led.buffs), ({"护盾": 1}, {"safe": 1}))
+        self.assertEqual(led.floor, 12)
+
+    def test_translated_result_waits_for_button_and_exit_animation(self):
+        opening = result_frame(result_layer(enabled=False))
+        ready = result_frame(result_layer())
+        done = map_frame(12, 85)
+        d = EventDevice(event(), event(selected=1), lambda t: opening if t < 4 else ready,
+                        lambda t: ready if t < 7 else done)
+        self.play(d)
+        self.assertEqual(d.clicks, [(190, 401), CONFIRM, HINT])
+        self.assertGreaterEqual(d.now, 7)
+
+    def test_unknown_popup_or_ambiguous_close_stops(self):
+        unknown = node("Popup_Confirm_Purchase(Clone)",
+                       button("/Popup_Confirm_Purchase(Clone)/Button_Close"),
+                       node("Text", text="确认后继续"))
+        duplicate = result_layer()
+        duplicate["children"].append(button(HINT))
+        for layers in ((result_layer(text="確認して次へ"), unknown), (duplicate,),
+                       (result_layer(enabled=False),), (unknown,)):
+            self.led.erosion = 50
+            d = EventDevice(event(), event(selected=1), result_frame(*layers))
+            with self.assertRaises(a.AbyssStop):
+                self.play(d)
+            self.assertEqual(d.clicks, [(190, 401), CONFIRM])
 
     def test_door_spends_one_key_without_spending_hp(self):
         cards = [("尝试打开门锁", "<color=#4cf37b>アイテム獲得</color>\r\n<color=#ff8232>ナゾの鍵1個消費</color>"),

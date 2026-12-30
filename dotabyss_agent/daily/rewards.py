@@ -120,7 +120,7 @@ class Rewards:
                 return Step("关闭领取结果")
         elif name == "ChestReceipt":
             # 第一次点击可能只跳过展示动画。数字、掉落格会变，只有回到主页且
-            # 宝箱已空才算完成。下一次确认仍需顶层按钮和“確認して次へ”持续可见。
+            # 宝箱已空才算完成。下一次确认仍需顶层按钮和翻页提示节点持续可见。
             if reward_ready(s, "Popup_Rewards", "FullScreenButton"):
                 if self.claimed:
                     return Step("继续确认探索报酬", "FullScreenButton", 1.4)
@@ -129,10 +129,11 @@ class Rewards:
             # 首页空箱图标不作为跳过依据。每轮只点一次，由游戏返回报酬页或冷却提示。
             return Step("检查并领取挂机宝箱", CHEST, .3)
         elif name == "ChestCooldown" and s.modal == "Popup_HintBox":
-            hint = "".join(texts(s.popup))
-            match = re.fullmatch(r"探索報酬は(\d+)(分|秒)後に受け取れるようになります。?", hint)
+            hint = re.sub(r"\s+", "", "".join(texts(s.popup)))
+            match = (re.fullmatch(r"探索報酬は(\d+)(分|秒)後に受け取れるようになります。?", hint)
+                     or re.fullmatch(r"探索(?:奖励|报酬)(?:将)?(?:于|在)?(\d+)(分钟|秒)后(?:才)?(?:可|可以)领取。?", hint))
             if match:
-                unit = "分钟" if match[2] == "分" else "秒"
+                unit = "秒" if match[2] == "秒" else "分钟"
                 return Step(f"挂机奖励尚未到领取时间，{match[1]} {unit}后可领取")
         elif name == "IdleDone" and s.home:
             if self.cooldown:

@@ -7,6 +7,7 @@ from .ui import DailyError, Session, center, children, count, find, path, reward
 NEXT = "RightContents/ButtonSet/Layout/Button_Next"
 SKIP_REWARDS = "Popup_SkipRewards"
 SKIP_CONFIRM = "Popup_Confirm_SkipSimple"
+QUEST_SKIP = ("クエストをスキップします。", "将跳过关卡。", "将跳过任务。")
 
 
 def outcome(s):
@@ -46,11 +47,11 @@ def fight(ctx: Session):
     return result == "Clear"
 
 
-def pending_skip(s, detail, prompt):
+def pending_skip(s, detail, prompts):
     """中断后从奖励页接续，只读下层确认框，不再发送扫荡请求。"""
     stack = [p["name"].removesuffix("(Clone)") for p in s.popups]
     if (stack != [detail, SKIP_CONFIRM, SKIP_REWARDS]
-            or text(find(s.popups[-2], "Box/Contents/Text")) != prompt):
+            or text(find(s.popups[-2], "Box/Contents/Text")) not in prompts):
         raise DailyError(f"无法核对原扫荡委托，已停下 · {s.describe()}")
     return s.popups[-2]
 
@@ -58,10 +59,10 @@ def pending_skip(s, detail, prompt):
 def collect_skip(ctx, dialog, expected):
     """扫荡消费只允许使用本次详情展示的免费挑战次数。"""
     from .expedition import ready
-    if dialog.modal != SKIP_CONFIRM:
+    if dialog.scene != "IdleExploration" or dialog.modal != SKIP_CONFIRM:
         raise DailyError(f"没有出现免费扫荡确认，已停下 {dialog.describe()}")
     left = count("".join(texts(find(dialog.popup, "Box/Contents/Charenge"))))
-    if text(find(dialog.popup, "Box/Contents/Text")) != "クエストをスキップします。":
+    if text(find(dialog.popup, "Box/Contents/Text")) not in QUEST_SKIP:
         raise DailyError("探索扫荡提示与预期不符，未确认")
     if left != expected or not left:
         raise DailyError(f"扫荡次数与列表不符，预期 {expected}，实际 {left}")

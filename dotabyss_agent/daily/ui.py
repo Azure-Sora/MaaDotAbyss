@@ -123,10 +123,10 @@ def equipment_notice(s):
             marker in line for line in labels for marker in ("自動分解しました", "已自动分解")):
         if s.btn("Box/Popup_Close"):
             return "Box/Popup_Close", "关闭装备自动分解结果"
-    if (text(find(s.popup, "Box/TextTitle")) in ("自動分解確認", "自动分解确认")
-            and not any(re.search(r"DMM|購入|消費|购买|消耗|宝石|ジェム", t) for t in labels)):
+    if (text(find(s.popup, "Box/TextTitle")) in ("自動分解確認", "自动分解确认", "确认自动分解")
+            and not any(re.search(r"DMM|購入|消費|购买|消耗|宝石|魔晶石|ジェム", t) for t in labels)):
         b = s.btn("Button_Confirm")
-        if texts(b) in (["分解する"], ["确认分解"], ["自动分解"]):
+        if texts(b) in (["分解する"], ["确认分解"], ["自动分解"], ["分解"]):
             return b, "按游戏内已启用的自动分解设置处理满仓"
     return None
 

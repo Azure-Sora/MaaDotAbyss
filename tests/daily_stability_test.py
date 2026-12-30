@@ -280,6 +280,29 @@ class DailyTests(unittest.TestCase):
         put(prompt.popup, "Box/TextTitle", "分解確認")
         self.assertIsNone(ui.equipment_notice(prompt))
 
+    def test_translated_auto_equipment_prompt_excludes_manual_and_paid(self):
+        prompt = screen(modal="Popup_Confirm_Button2")
+        put(prompt.popup, "Box/TextTitle", "确认自动分解")
+        put(prompt.popup, "Box/Contents/Text", "将根据自动分解设置分解42件装备。")
+        btn = put(prompt.popup, "Popup_ButtonSet2/Button_Confirm", "分解", enabled=True)
+        self.assertIs(ui.equipment_notice(prompt)[0], btn)
+        for title, extra in (("分解确认", ""), ("确认自动分解", "消耗1个魔晶石"), ("确认自动分解", "DMM 100")):
+            put(prompt.popup, "Box/TextTitle", title)
+            put(prompt.popup, "Box/Price", extra)
+            self.assertIsNone(ui.equipment_notice(prompt))
+
+    def test_translated_chest_hint_is_only_a_cooldown(self):
+        flow = rewards.Rewards(None)
+        s = screen(modal="Popup_HintBox")
+        for hint, delay in (("探索报酬将在 14 分钟后可领取。", "14 分钟"),
+                            ("探索奖励<color=#22AA11>30</color>秒后可以领取", "30 秒")):
+            put(s.popup, "Text", hint)
+            step = flow.match("ChestCooldown", s)
+            self.assertIn(delay, step.label)
+            self.assertFalse(step.target)
+        put(s.popup, "Text", "消耗宝石后可领取探索奖励")
+        self.assertIsNone(flow.match("ChestCooldown", s))
+
     def test_missions_recheck_after_level_up(self):
         active, done = screen(), screen()
         for s in (active, done):

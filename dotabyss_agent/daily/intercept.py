@@ -7,7 +7,7 @@ from .ui import DailyError, Session, enabled, find, text, texts
 
 DETAIL = "Popup_QuestDetail_Disaster"
 ENTRY = "Button_Disaster/Button_Koma/Button"
-SKIP_MESSAGE = "討伐をスキップします。"
+SKIP_MESSAGES = ("討伐をスキップします。", "将跳过讨伐。")
 AREAS = (1, 2, 3)
 CONFIRM = "Popup_ButtonSet2/Button_Confirm"
 
@@ -56,7 +56,7 @@ def list_ready(s):
 
 
 def resume_skip(ctx, s):
-    pending_skip(s, DETAIL, SKIP_MESSAGE)
+    pending_skip(s, DETAIL, SKIP_MESSAGES)
     # 奖励页下的列表还未刷新。等一项从待处理变为已完成，再选下一个委托。
     before = {i for i in AREAS if completed(s, i)}
     if not all(i in before or waiting(s, i) for i in AREAS):
@@ -88,7 +88,8 @@ def sortie(ctx, s):
     s = ctx.wait(lambda v: v.modal == "Popup_Confirm_NoteButton2" and v.btn(CONFIRM),
                  "迎击出击确认")
     message = text(find(s.popup, "Box/Contents/Text"))
-    if not name or message != f"{name}に出撃します。":
+    if (s.scene != "DisasterTop" or not name or message not in
+            (f"{name}に出撃します。", f"将出战{name}。", f"将出击{name}。")):
         raise DailyError(f"迎击确认内容与目标不符，已停下 {message}")
     ctx.click(s, CONFIRM, "确认迎击")
     return battle(ctx)
@@ -99,7 +100,7 @@ def skip(ctx, s, number):
     confirm = ctx.wait(lambda v: v.modal == SKIP_CONFIRM and v.btn(CONFIRM),
                        "迎击扫荡确认")
     message = text(find(confirm.popup, "Box/Contents/Text"))
-    if message != SKIP_MESSAGE:
+    if confirm.scene != "DisasterTop" or message not in SKIP_MESSAGES:
         raise DailyError(f"迎击扫荡确认不符，未继续 {message}")
     ctx.click(confirm, CONFIRM, "确认跳过讨伐")
     return close_skip_reward(ctx, "DisasterTop", lambda v: list_ready(v) and completed(v, number))

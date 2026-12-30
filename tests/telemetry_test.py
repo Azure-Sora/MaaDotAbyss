@@ -16,6 +16,16 @@ from dotabyss_agent import abyss, abyss_battle, abyss_ui, desktop, device_bridge
 
 
 class OverviewTests(unittest.TestCase):
+    def test_translated_floor(self):
+        with patch.object(device_bridge, "bridge_post") as request:
+            info = dict(port=8888, plugin="0.4.0")
+            for label in ("20フロア目", "第 20 层", "20F", "<b>20</b>层"):
+                request.return_value = dict(scene="Nether", title="深渊-禁踏领域-", floor=label)
+                self.assertEqual(device_bridge.read_overview(info),
+                                 dict(scene="Nether", version="refresh", floor=20))
+            request.return_value["floor"] = "下一层（第21层）"
+            self.assertNotIn("floor", device_bridge.read_overview(info))
+
     def test_old_plugin_and_header(self):
         with patch.object(device_bridge, "bridge_post") as request:
             for version in ("0.3.0", "", "unknown"):

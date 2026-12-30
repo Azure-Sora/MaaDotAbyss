@@ -159,7 +159,7 @@ def _open_list(ctx, s):
 
 
 def run(ctx: Session):
-    from .combat import SKIP_REWARDS, close_skip_reward, collect_skip, fight, pending_skip
+    from .combat import QUEST_SKIP, SKIP_REWARDS, close_skip_reward, collect_skip, fight, pending_skip
     from .navigation import EXPEDITION, home
 
     s = ctx.task_screen()
@@ -167,7 +167,7 @@ def run(ctx: Session):
     if s.scene != "IdleExploration":
         ctx.click(home(ctx), EXPEDITION, "进入探索队")
     if s.scene == "IdleExploration" and s.modal == SKIP_REWARDS:
-        confirm = pending_skip(s, DETAIL, "クエストをスキップします。")
+        confirm = pending_skip(s, DETAIL, QUEST_SKIP)
         previous = count("".join(texts(find(confirm, "Box/Contents/Charenge"))))
         if not previous:
             raise DailyError("无法核对上次探索扫荡的免费次数，已停下")

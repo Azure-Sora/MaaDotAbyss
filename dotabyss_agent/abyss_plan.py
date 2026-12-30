@@ -275,7 +275,7 @@ def _debuff_rank(desc: str) -> tuple:
     """先保生存。只损失输出的选项优于未知效果，最后才考虑会多挨伤害的选项。"""
     text = unicodedata.normalize("NFKC", _RICH_TAG.sub("", desc or ""))
     text = re.sub(r"\s+", "", text).upper()
-    side = re.search(r"我方|己方|味方|自軍|自陣|自パーティ|仲間|敌|敵|エネミー", text)
+    side = re.search(r"我方|己方|友方|味方|自軍|自陣|自パーティ|仲間|敌|敵|エネミー", text)
     enemy = bool(side and side[0] in ("敌", "敵", "エネミー"))
     # 「暴击抗性」不是暴击增益，「无视防御」也不是防御增益。先分离这些复合词。
     effects = re.sub(r"(?:无视|無視)防[御禦]|防[御禦]力?(?:穿透|貫通|贯通|無視)", "穿透", text)
@@ -335,15 +335,24 @@ def parse_event_desc(desc: str) -> dict:
     erosion = r"浸食率?\s*(?:が|を)?\s*"
     health = r"(?:HP|生命值?|血量|体力)\s*(?:が|を)?\s*"
     number = r"\s*(\d+)\s*%?\s*"
-    up = r"(?:上昇|增加|上升|提升|\+|＋)"
+    up = r"(?:上昇|増加|增加|上升|提升|\+|＋)"
     down = r"(?:減少|减少|降低|下降|消耗|扣除|损失|失去|[-−－])"
     heal = r"(?:回復|恢复|回复)"
     ec = amount(erosion + number + up, erosion + up + number)
     eg = amount(erosion + number + down, erosion + down + number)
     hp = amount(health + number + down, health + down + number, down + number + health)
     hp_gain = amount(health + number + heal, health + heal + number, heal + number + health)
-    coin = amount(r"コイン\s*(\d+)\s*個?消費", r"消耗\s*(\d+)\s*(?:个)?(?:深渊)?(?:硬币|金币)")
-    coin_gain = amount(r"コイン\s*(\d+)\s*個?獲得", r"获得\s*(\d+)\s*(?:个)?(?:深渊)?(?:硬币|金币)")
+
+    def resource(name, verb):
+        # 效果行可能只翻译道具名，或把动词移到数量前。不要把下一项的数字记到上一项。
+        qty = r" *(\d+) *[個个枚把]? *"
+        start = r"(?:^|[\r\n，,、])\s*"
+        return amount(name + qty + verb, verb + qty + name, start + verb + " *" + name + qty,
+                      start + name + " *" + verb + qty)
+
+    currency = r"(?:コイン|深渊币|(?:深渊)?(?:硬币|金币))"
+    key = r"(?:ナゾの鍵|(?:神秘)?钥匙)"
+    gain, spend = r"(?:獲得|获得)", r"(?:消費|消耗)"
     chance = re.search(r"成功(?:確率|概率|几率|機率|率)\s*[:：]?\s*(\d{1,3})\s*%", d)
     # 实测「カオスコード付与」会直接塞入随机负面码，没有侵蚀三选一的机会。
     compact = re.sub(r"\s+", "", unicodedata.normalize("NFKC", d))
@@ -353,14 +362,13 @@ def parse_event_desc(desc: str) -> dict:
     return {
         "chaos_code": chaos,
         "success_pct": int(chance[1]) if chance and int(chance[1]) <= 100 else None,
-        "coin_gain": coin_gain,
-        "key_gain": amount(r"ナゾの鍵\s*(\d+)\s*個獲得", r"获得\s*(\d+)\s*(?:个|把)?(?:神秘)?钥匙"),
-        "key_cost": amount(r"ナゾの鍵\s*(\d+)\s*個消費", r"消耗\s*(\d+)\s*(?:个|把)?(?:神秘)?钥匙"),
+        "coin_gain": resource(currency, gain), "coin_cost": resource(currency, spend),
+        "key_gain": resource(key, gain), "key_cost": resource(key, spend),
         "hp_cost": hp, "hp_gain": hp_gain,
-        "erosion_cost": ec, "erosion_gain": eg, "coin_cost": coin,
+        "erosion_cost": ec, "erosion_gain": eg,
         # 'アビスコイン30獲得' 含「コ」但不含「コード」——不可用 'コ' in d 判拿码
-        "code_gain": not chaos and (("コード" in d and "獲得" in d) or ("代码" in d and "获得" in d)),
-        "item_gain": "アイテム獲得" in d or "获得道具" in d,
+        "code_gain": not chaos and ("コード" in d or "代码" in d) and bool(re.search(gain, d)),
+        "item_gain": bool(re.search(r"(?:アイテム|道具)(?:獲得|获得)|获得(?:道具|物品)", compact)),
         "special_battle": "特殊なバトル開始" in d or "特殊战斗" in d,
         "erosion_unknown": ("浸食" in d) and not ec and not eg,
     }

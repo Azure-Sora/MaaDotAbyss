@@ -19,8 +19,9 @@ ROOM_TYPES = {
     "battle": "battle", "battleminiboss": "elite", "battleboss": "boss",
     "recovery": "heal", "event": "event", "shop": "shop", "treasure": "treasure",
 }
-STAGE_TITLE = {"強敵": "elite", "ボス": "boss", "戦闘": "battle", "回復": "heal",
-               "イベント": "event", "商店": "shop", "宝箱": "treasure"}
+STAGE_TITLE = {"強敵": "elite", "强敌": "elite", "ボス": "boss", "首领": "boss", "Boss": "boss",
+               "戦闘": "battle", "战斗": "battle", "回復": "heal", "治疗": "heal", "回复": "heal",
+               "イベント": "event", "事件": "event", "活动": "event", "商店": "shop", "宝箱": "treasure"}
 _FLOOR_RE = re.compile(r"MapFloor_(?:Single|Double|Triple)_(\w+?)\(Clone\)$")
 _ROAD_RE = re.compile(r"MapRoad_(\w+?)\(Clone\)$")
 VIEW_W, VIEW_H = 1280, 720   # 游戏渲染分辨率（doc 13 §2，与截图像素系一致）

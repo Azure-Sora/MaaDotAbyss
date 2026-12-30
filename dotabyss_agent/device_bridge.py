@@ -104,7 +104,7 @@ def read_overview(info: dict) -> dict:
                 out["stamina"], out["maxStamina"] = map(int, pair.groups())
             continue
         if key == "floor":
-            value = re.sub(r"(フロア目|层|層|F)$", "", value)
+            value = re.sub(r"(フロア目|层|層|F)$", "", value.removeprefix("第"))
         if key == "tickets":
             value = value.removeprefix("×")
         if re.fullmatch(r"[0-9]{1,12}", value):

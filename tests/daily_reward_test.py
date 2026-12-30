@@ -54,6 +54,48 @@ class DailyRewardTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def test_translated_skip_checks_the_same_task_when_resuming(self):
+        confirm = confirmation(message="将跳过讨伐。")
+        initial = stack(board([2, 3]), detail(), confirm, skip_reward())
+        ctx = context(initial, board([3]), detail(), confirm, skip_reward(), board([]))
+        self.assertIn("全部完成", intercept.run(ctx))
+        self.assertEqual(sum(p.endswith("/Button_Confirm") for p in ctx.device.actions), 1)
+        for message in ("将跳过任务。", "消耗体力跳过关卡。", "将跳过剧情。"):
+            initial = stack(board([3]), detail(), confirmation(message=message), skip_reward())
+            ctx = context(initial)
+            with self.assertRaises(ui.DailyError):
+                intercept.resume_skip(ctx, initial)
+            self.assertFalse(ctx.device.actions)
+
+    def test_translated_expedition_skip_checks_count_and_prompt(self):
+        confirm = confirmation("IdleExploration", "将跳过关卡。")
+        put(confirm.popup, "Box/Contents/Charenge", "挑战次数【1/3】")
+        after = screen("IdleExploration")
+        put(after.ui, expedition.LIST + "/Box/ScrollerH/Container")
+        ctx = context(confirm, skip_reward(scene="IdleExploration"), after)
+        self.assertTrue(expedition.list_open(combat.collect_skip(ctx, confirm, 1)))
+        for prompt, expected in (("将跳过讨伐。", 1), ("消耗体力跳过关卡。", 1), ("将跳过任务。", 2)):
+            put(confirm.popup, "Box/Contents/Text", prompt)
+            ctx = context(confirm)
+            with self.assertRaises(ui.DailyError):
+                combat.collect_skip(ctx, confirm, expected)
+            self.assertFalse(ctx.device.actions)
+
+    def test_translated_sortie_requires_exact_target(self):
+        dialog = screen("DisasterTop", "Popup_Confirm_NoteButton2")
+        put(dialog.popup, intercept.CONFIRM, enabled=True)
+        with patch.object(intercept, "battle", return_value=3) as battle:
+            put(dialog.popup, "Box/Contents/Text", "将出战沙暴之灾厄。")
+            ctx = context(detail(), dialog, board([]))
+            self.assertEqual(intercept.sortie(ctx, ctx.read()), 3)
+            for message in ("将出战另一个灾厄。", "消耗宝石将出战沙暴之灾厄。"):
+                put(dialog.popup, "Box/Contents/Text", message)
+                ctx = context(detail(), dialog)
+                with self.assertRaises(ui.DailyError):
+                    intercept.sortie(ctx, ctx.read())
+                self.assertEqual(ctx.steps, 1)
+            battle.assert_called_once()
+
     def test_resume_then_skip_remaining_once_even_if_animation_changes_drops(self):
         initial = stack(board([2, 3]), detail(), confirmation(), skip_reward())
         ctx = context(initial, board([3]), detail(), confirmation(),
