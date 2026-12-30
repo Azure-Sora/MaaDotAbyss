@@ -76,6 +76,7 @@ class RunEngine:
         self.prefs = prefs
         self.factory = factory
         self._lock = threading.RLock()
+        self._updating = False
         self._cancel = threading.Event()
         self.worker: threading.Thread | None = None
         self._device = None
@@ -137,8 +138,17 @@ class RunEngine:
             self._launch(mode.value, mode.label, [mode.task_id], self.prefs.resolve_strategy(cfg["battle_strategy"]),
                          self._abyss, (mode, cfg), cfg["target"])
 
+    def reserve_update(self, active):
+        with self._lock:
+            if active and self._run.get("running"):
+                return False
+            self._updating = active
+            return True
+
     def _launch(self, owner, title, ids, strategy, work, args, target=0):
         with self._lock:
+            if self._updating:
+                raise Busy("助手正在更新，请等待更新完成")
             if self._run.get("running"):
                 raise Busy("已有任务正在执行，请等待它结束")
             self._logs.clear()

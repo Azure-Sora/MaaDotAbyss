@@ -14,6 +14,7 @@ analysis = Analysis(
     hookspath=[str(root / "packaging/hooks")],
     binaries=[(str(maa_bin / (name + ".dll")), "maa/bin") for name in maa_dlls],
     datas=[
+        (str(root / "build/pyinstaller/release-version.txt"), "dotabyss_agent"),
         (str(root / "build/pyinstaller/icon.png"), "packaging"),
         (str(app / "qml"), "dotabyss_agent/qml"),
         (str(app / "assets"), "dotabyss_agent/assets"),

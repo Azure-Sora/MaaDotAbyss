@@ -124,6 +124,13 @@ def sweep(stage, left, value):
     return s
 
 
+def offer(scene="Home", *, enabled=True):
+    s = screen(scene, "Popup_Recommend")
+    put(s.popup, "Anim/ButtonSet/Button_Buy", "DMM 1,000", enabled=True)
+    put(s.popup, "Anim/ButtonSet/Button_Close", enabled=enabled)
+    return s
+
+
 def reward(modal="Popup_ClearRewards", close="FullScreenCloseButton", *, scene="Home"):
     s = screen(scene, modal)
     put(s.popup, "Box/Parent/Frame/Back/Next")
@@ -138,6 +145,49 @@ class DailyTests(unittest.TestCase):
             p = patch.object(module, "time", clock)
             p.start()
             self.addCleanup(p.stop)
+
+    def test_force_clear_offer_then_next(self):
+        result = screen("ExploreResult")
+        put(result.ui, "UIRoot/UIGroup/LeftContents/ClearStatus/Status/Clear")
+        put(result.ui, combat.NEXT, enabled=True)
+        ctx = context(reward(scene="ExploreResult"), offer("ExploreResult"), result)
+        self.assertTrue(combat.fight(ctx))
+        self.assertEqual(ctx.device.actions, ["/test/FullScreenCloseButton",
+                                              "/test/Anim/ButtonSet/Button_Close",
+                                              "/test/" + combat.NEXT])
+
+    def test_offer_cannot_be_closed_twice_or_replaced_with_buy(self):
+        for enabled in (True, False):
+            s = offer(enabled=enabled)
+            ctx = context(s, s)
+            with self.assertRaisesRegex(ui.DailyError, "超时"):
+                ctx.wait(lambda v: v.popup, "导航", timeout=1)
+            self.assertEqual(ctx.device.actions, ["/test/Anim/ButtonSet/Button_Close"] if enabled else [])
+
+    def test_offer_only_on_top_and_no_equipment_authorization(self):
+        other = screen(modal="Popup_Confirm_Button2")
+        put(other.popup, "Anim/ButtonSet/Button_Close", enabled=True)
+        put(other.popup, "Box/TextTitle", "自动分解确认")
+        put(other.popup, "Button_Confirm", "确认分解", enabled=True)
+        ctx = context(offer(), other)
+        self.assertEqual(ctx.task_screen().modal, other.modal)
+        self.assertEqual(ctx.wait(lambda v: v.popup, "弹窗").modal, other.modal)
+        self.assertEqual(ctx.device.actions, ["/test/Anim/ButtonSet/Button_Close"])
+
+    def test_purchase_confirmation_over_offer_is_left_alone(self):
+        s = offer()
+        put(s.front, "PopupService/NormalRoot/Popup_Confirm_Purchase(Clone)/Button_Confirm",
+            enabled=True)
+        ctx = context(s)
+        self.assertEqual(ctx.task_screen().modal, "Popup_Confirm_Purchase")
+        self.assertFalse(ctx.device.actions)
+
+    def test_offer_waits_for_button_then_for_animation(self):
+        opening, ready, home = offer(enabled=False), offer(), screen(home=True)
+        ctx = context()
+        ctx.device.ui_tree = Mock(side_effect=[opening.tree, ready.tree, ready.tree, home.tree])
+        self.assertTrue(ctx.task_screen().home)
+        self.assertEqual(ctx.device.actions, ["/test/Anim/ButtonSet/Button_Close"])
 
     def test_fixed_order_and_legacy_gift_name(self):
         ids = ["claim_missions", "claim_gifts_new", "claim_gifts", "tavern"]

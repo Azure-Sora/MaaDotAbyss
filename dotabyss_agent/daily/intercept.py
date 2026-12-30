@@ -13,7 +13,7 @@ CONFIRM = "Popup_ButtonSet2/Button_Confirm"
 
 
 def open_today(ctx: Session):
-    s = ctx.read()
+    s = ctx.task_screen()
     if s.scene != "DisasterTop":
         ctx.click(adventure(ctx), ENTRY, "进入迎击战")
     elif s.modal == SKIP_REWARDS:

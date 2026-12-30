@@ -39,6 +39,11 @@ ApplicationWindow {
     palette.window: Theme.panel
     palette.mid: Theme.border
     signal showConnection()
+    property bool pendingUpdate: false
+    function showUpdate() {
+        pendingUpdate = false
+        updateSheet.open()
+    }
     function showLog(record) { logs.show(record) }
     function message(value) {
         toastText.text = value
@@ -52,7 +57,10 @@ ApplicationWindow {
             if (!quitAfterStop) confirmExit.open()
         }
     }
-    onBusyChanged: if (!busy && quitAfterStop) Qt.callLater(rootWindow.close)
+    onBusyChanged: {
+        if (!busy && quitAfterStop) Qt.callLater(rootWindow.close)
+        else if (!busy && pendingUpdate && app.updater.state.tag) showUpdate()
+    }
     Connections {
         target: rootWindow.app
         function onNotice(text) { rootWindow.message(text) }
@@ -107,6 +115,14 @@ ApplicationWindow {
     Component { id: settings; SettingsPage { shell: rootWindow } }
 
     LogSheet { id: logs; shell: rootWindow }
+    UpdateSheet { id: updateSheet; shell: rootWindow }
+    Connections {
+        target: rootWindow.app.updater
+        function onAvailable() {
+            if (rootWindow.busy) rootWindow.pendingUpdate = true
+            else rootWindow.showUpdate()
+        }
+    }
     Sheet {
         id: confirmExit
         objectName: "confirm-exit"

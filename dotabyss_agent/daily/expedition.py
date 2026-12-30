@@ -162,7 +162,7 @@ def run(ctx: Session):
     from .combat import SKIP_REWARDS, close_skip_reward, collect_skip, fight, pending_skip
     from .navigation import EXPEDITION, home
 
-    s = ctx.read()
+    s = ctx.task_screen()
     previous = None
     if s.scene != "IdleExploration":
         ctx.click(home(ctx), EXPEDITION, "进入探索队")

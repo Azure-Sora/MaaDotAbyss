@@ -15,6 +15,7 @@ from .device_bridge import bridge_info, bridge_post, read_overview
 from .engine import Busy, RunEngine, _Cancelled
 from .strategy_editor import editor_specs, simulate
 from .telemetry import map_nodes
+from .updater import Updater
 
 
 def current_map(info, hud, previous):
@@ -91,6 +92,8 @@ class Desktop(QObject):
         super().__init__()
         self.engine = engine
         self.prefs = engine.prefs
+        self._updater = Updater(self, self.prefs.directory)
+        self._updater.notice.connect(self.notice)
         self.providers = providers
         self.images = GameImage()
         self._preview = ""
@@ -127,9 +130,14 @@ class Desktop(QObject):
 
     def shutdown(self):
         self._closed.set()
+        self._updater.shutdown()
         for timer in self.findChildren(QTimer):
             timer.stop()
         self.engine.stop()
+
+    @Property(QObject, constant=True)
+    def updater(self):
+        return self._updater
 
     @Property("QVariantList", constant=True)
     def tasks(self):

@@ -1,3 +1,6 @@
 """MaaDotAbyss 日常与深渊助手。"""
 
-__version__ = "0.1.0"
+from pathlib import Path
+
+_stamp = Path(__file__).with_name("release-version.txt")
+__version__ = _stamp.read_text(encoding="ascii").strip() if _stamp.is_file() else "1.1.0"

@@ -47,7 +47,7 @@ def list_ready(s):
 
 
 def open_today(ctx):
-    s = ctx.read()
+    s = ctx.task_screen()
     if s.scene == "UnionRequest" and s.modal == "Popup_ClearRewards":
         stack = [p["name"].removesuffix("(Clone)") for p in s.popups[:-1]]
         if stack == [SWEEP]:

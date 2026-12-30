@@ -4,7 +4,8 @@
 
 ## MaaFramework 接入范围
 
-- [日常任务图](../dotabyss_agent/daily/resource/pipeline/rewards.json) 管理挂机宝箱、两页礼物箱和任务领奖。通过 `next` 选择分支，`[JumpBack]` 处理升级与装备提示后返回原流程。[默认参数](../dotabyss_agent/daily/resource/default_pipeline.json) 控制轮询间隔、超时和节点次数上限。
+- [日常任务图](../dotabyss_agent/daily/resource/pipeline/rewards.json) 管理挂机宝箱、两页礼物箱和任务领奖。通过 `next` 选择分支，`[JumpBack]` 处理限时礼包、升级与装备提示后返回原流程。[默认参数](../dotabyss_agent/daily/resource/default_pipeline.json) 控制轮询间隔、超时和节点次数上限。
+- [日常会话](../dotabyss_agent/daily/ui.py) 的 `read()` 只读界面。任务入口用 `task_screen()`，后续等待用 `wait()`。两者都只在顶层为 `Popup_Recommend` 时处理限时礼包，点击 `Anim/ButtonSet/Button_Close` 后重新读取界面。
 - [自定义识别与动作](../dotabyss_agent/daily/maa_pipeline.py) 每轮共用一棵游戏 UI 树，点击前重读并核对顶层按钮。游戏桥负责输入，Maa 控制器禁用鼠标和键盘。没有取得领取结果或库存未下降时不会重复领同一批礼物。
 - [深渊图标识别](../dotabyss_agent/abyss_vision.py) 对已有截图使用 Maa 的 ColorMatch 和 TemplateMatch。优先读图标左半的高饱和像素，必要时做多尺度模板匹配。选码、路线和战斗策略由 Python 决定。PNG 由 Qt 读写，运行时只保留 Maa 附带的一套 OpenCV。
 

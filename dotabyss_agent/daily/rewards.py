@@ -3,7 +3,8 @@ import re
 from dataclasses import dataclass
 
 from . import navigation
-from .ui import DailyError, button, count, enabled, equipment_notice, find, named, reward_ready, texts, walk
+from .ui import (RECOMMEND, RECOMMEND_CLOSE, DailyError, button, count, enabled,
+                 equipment_notice, find, named, reward_ready, texts, walk)
 
 CHEST = "Footer/BgL1/Button_RewardsBox"
 GIFT = "Popup_PresentBox"
@@ -103,9 +104,11 @@ class Rewards:
     def match(self, name, s):
         if s.scene != "Home":
             return
+        if name == "CloseOffer" and s.modal == RECOMMEND and s.btn(RECOMMEND_CLOSE):
+            return Step("关闭限时礼包", RECOMMEND_CLOSE, .2)
         if name == "EquipmentNotice":
             notice = equipment_notice(s)
-            if notice and self.ctx.steps:
+            if notice and self.ctx.task_started:
                 target, label = notice
                 return Step(label, target, .2)
         elif name == "LevelUp":
@@ -151,7 +154,9 @@ class Rewards:
                 return Step("任务奖励已领完", stable=.45)
 
     def apply(self, name, s, step):
-        if name == "ChestCooldown":
+        if name == "CloseOffer":
+            self.ctx.task_screen()
+        elif name == "ChestCooldown":
             self.cooldown = step.label
         elif name in ("MissionReceipt", "GiftReceipt"):
             received(self.ctx, s)
@@ -177,7 +182,7 @@ class Rewards:
 
 def idle(ctx):
     # 允许在已开箱的结算页恢复。其它弹窗仍由主页导航拒绝。
-    s = ctx.read()
+    s = ctx.task_screen()
     if not s.home and not chest_receipt(s):
         navigation.home(ctx)
     flow = Rewards(ctx)

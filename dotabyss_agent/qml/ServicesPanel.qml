@@ -12,31 +12,6 @@ ColumnLayout {
 
     Panel {
         Layout.fillWidth: true
-        implicitHeight: 92
-        RowLayout {
-            anchors.fill: parent
-            anchors.margins: 20
-            spacing: 15
-            IconTile { glyph: "screen"; tint: panel.app.bridgePort > 0 ? Theme.mint : Theme.amber; implicitHeight: 38 }
-            ColumnLayout {
-                spacing: 5
-                Layout.fillWidth: true
-                LabelText {
-                    text: panel.app.bridgePort > 0 ? "游戏已连接" : panel.app.bridgePort === 0 ? "等待游戏连接" : "检测连接中…"
-                    font.weight: Font.DemiBold; color: Theme.strong; font.pixelSize: 15
-                }
-                LabelText {
-                    Layout.fillWidth: true
-                    text: panel.app.bridgePort > 0 ? "DotAbyssBridge  ·  本机端口 " + panel.app.bridgePort
-                        : "启动已安装 DotAbyssBridge 的游戏，工具会自动连接。"
-                    color: Theme.muted; font.pixelSize: 13
-                }
-            }
-            AppButton { text: "重新检测"; glyph: "reload"; small: true; onClicked: panel.app.probe() }
-        }
-    }
-    Panel {
-        Layout.fillWidth: true
         Layout.fillHeight: true
         ColumnLayout {
             anchors.fill: parent

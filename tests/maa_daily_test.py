@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 from maa.tasker import Tasker
 
-from daily_stability_test import Device, gift, put, received, reward, screen
+from daily_stability_test import Device, gift, offer, put, received, reward, screen
 from dotabyss_agent import runner
 from dotabyss_agent.daily import navigation, rewards
 from dotabyss_agent.device_bridge import BridgeError
@@ -59,6 +59,13 @@ class MaaDailyTests(unittest.TestCase):
         self.assertTrue(any("MaaFramework" in line for line in logs), logs)
         self.assertEqual(len(results), 1)
         return results[0]
+
+    def test_offer_at_start_and_after_chest(self):
+        device = Device(offer(), chest("RewardsCharge"), offer(), receipt("100"), chest("RewardsEmpty"))
+        result = self.run_task(device, "claim_idle_reward")
+        self.assertEqual(result["status"], "done", result)
+        close = "/test/Anim/ButtonSet/Button_Close"
+        self.assertEqual(device.actions, [close, "/test/" + rewards.CHEST, close, "/test/FullScreenButton"])
 
     def test_chest_always_checks_once_regardless_of_icon_or_cap(self):
         for hours, icon in ((12, "RewardsCharge"), (16, "RewardsEmpty"), (20, "Unknown")):

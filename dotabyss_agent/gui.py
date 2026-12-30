@@ -1,6 +1,7 @@
 """Qt Quick 桌面入口。"""
 import os
 import sys
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QLockFile, Qt, QTimer, QUrl
@@ -8,6 +9,8 @@ from PySide6.QtGui import QFont, QGuiApplication, QIcon
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
 
+from . import __version__
+from . import installer
 from .config import LOCAL_DIR
 from .control import ControlServer, EngineCommands
 from .desktop import Desktop
@@ -21,6 +24,7 @@ def application():
     QQuickStyle.setStyle("Basic")
     app = QGuiApplication(sys.argv)
     app.setApplicationName("MaaDotAbyss")
+    app.setApplicationVersion(__version__)
     app.setOrganizationName("MaaDotAbyss")
     app.setWindowIcon(QIcon(str(QML.parents[1] / "packaging" / "icon.png")))
     app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
@@ -97,6 +101,8 @@ def check_runtime():
 def main():
     smoke = "--smoke-test" in sys.argv
     if smoke:
+        if "--expect-version" in sys.argv and sys.argv[-1] != __version__:
+            return 7
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         if os.environ["QT_QPA_PLATFORM"] == "offscreen":
             os.environ.setdefault("QT_QUICK_BACKEND", "software")
@@ -133,6 +139,18 @@ def main():
             routes["activate"] = activate
             server = ControlServer(routes)
             server.start()
+            if installer.FROZEN and len(sys.argv) == 4 and sys.argv[1] == "--update-result":
+                def complete_update():
+                    stage = installer.stage_path(sys.argv[2])
+                    if not (stage / "go").is_file():
+                        return
+                    (stage / "started").touch()
+                    threading.Thread(target=installer.cleanup, args=(stage,), name="update-cleanup").start()
+                    desktop.notice.emit("已更新至 v" + __version__ if sys.argv[3] == "ok"
+                                        else "更新失败，已恢复旧版。")
+                QTimer.singleShot(250, complete_update)
+            else:
+                QTimer.singleShot(1800, desktop.updater.startup)
         window.show()
         return app.exec()
     finally:
@@ -144,6 +162,7 @@ def main():
         app.sendPostedEvents(qml, QEvent.Type.DeferredDelete)
         if lock.isLocked():
             lock.unlock()
+        desktop.updater.handoff()
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, Qt, qInstallMessageHandler
 from PySide6.QtGui import QFontDatabase, QImage
 from PySide6.QtTest import QTest
 
-from dotabyss_agent import abyss, gui, modelstore, runner, telemetry, usage
+from dotabyss_agent import abyss, gui, modelstore, releases, runner, telemetry, usage
 from abyss_refresh_test import map_frame
 from dotabyss_agent.abyss_ui import read_map
 from dotabyss_agent.abyss_modes import AbyssMode
@@ -208,9 +208,10 @@ class WindowTest(unittest.TestCase):
             self.assertIs(self.item("alicia-scenes"), atlas)
             self.assertEqual(atlas.property("band"), band)
         self.assertEqual(self.window.property("pageKey"), "settings")
+        self.click("model-settings")
         self.click("settings-tab-1")
         self.click("connection")
-        self.item("add-service")
+        self.item("check-update")
         self.factory.assert_not_called()
 
     def test_color_icons(self):
@@ -301,8 +302,49 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(cfg["refresh"]["target"], 30)
         self.factory.assert_not_called()
 
+    def test_update(self):
+        self.click("nav-settings")
+        self.assertEqual(self.item("about-title").property("text"), "MaaDotAbyss")
+        updater = self.desk.updater
+        self.click("auto-update")
+        self.assertFalse(updater.state["auto"])
+        with patch.object(releases, "latest") as latest:
+            updater.startup()
+            latest.assert_not_called()
+            latest.return_value = releases.Release("v99.0.0", "测试更新日志", "GitHub", 100, "a"*64)
+            self.click("check-update")
+            self.until(lambda: updater.state["phase"] == "available")
+            self.assertEqual(self.item("update-notes").property("text"), "测试更新日志")
+            self.key(Qt.Key_Escape)
+            self.click("show-update")
+            with patch.object(releases, "download", return_value=self.root / "demo.zip") as download:
+                self.click("update-sheet-submit")
+                self.until(lambda: updater.state["phase"] == "saved")
+                download.assert_called_once()
+            self.key(Qt.Key_Escape)
+            self.click("auto-update")
+            self.assertTrue(updater.state["auto"])
+
+    def test_startup_update_waits_for_task(self):
+        self.click("nav-settings")
+        self.desk._run = dict(running=True, owner="daily", id="test", ids=IDS, logs=[], results=[])
+        self.desk.runChanged.emit()
+        updater = self.desk.updater
+        release = releases.Release("v99.0.0", "更新日志", "gh-proxy.com", 100, "a"*64)
+        with patch.object(releases, "latest", return_value=release) as latest:
+            updater.startup()
+            self.until(lambda: updater.state["phase"] == "available")
+            latest.assert_called_once()
+        self.assertTrue(self.window.property("pendingUpdate"))
+        self.desk._run = {}
+        self.desk.runChanged.emit()
+        self.settle()
+        self.item("update-notes")
+        self.assertFalse(self.window.property("pendingUpdate"))
+
     def test_settings(self):
         self.click("nav-settings")
+        self.click("model-settings")
         self.click("add-service")
         for k, value in [("name", "demo"), ("url", "https://example.invalid/v1"), ("key", "mock-key")]:
             self.item("service-" + k).setProperty("text", value)
@@ -332,6 +374,7 @@ class WindowTest(unittest.TestCase):
         self.click("advanced-sheet-submit")
         self.assertFalse(self.prefs.abyss["refresh"]["allow_rescue"])
         self.click("nav-settings")
+        self.click("model-settings")
         self.click("remove-demo")
         self.click("remove-sheet-submit")
         self.assertNotIn("demo", self.store.names())

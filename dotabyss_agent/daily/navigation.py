@@ -25,7 +25,7 @@ def home(ctx: Session):
 
 
 def adventure(ctx):
-    s = ctx.read()
+    s = ctx.task_screen()
     if s.scene == "UnionRequest" and not s.popup:
         ctx.click(s, BACK, "返回冒险")
     elif s.scene != "QuestSelect":

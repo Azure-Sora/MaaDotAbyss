@@ -10,6 +10,9 @@ from ..battle_plans import BattleStrategy, Strategy
 from ..device_bridge import BridgeError
 from ..ui_tree import loading
 
+RECOMMEND = "Popup_Recommend"
+RECOMMEND_CLOSE = "Anim/ButtonSet/Button_Close"
+
 
 class DailyError(RuntimeError):
     """界面不符合预期，保留现场。"""
@@ -135,6 +138,12 @@ class Session:
     stop_event: object = None
     strategy: Strategy = BattleStrategy.COLLAPSE
     steps: int = 0
+    offers_closed: int = 0
+
+    @property
+    def task_started(self):
+        # 仅关闭首页广告不能授权处理已有的装备分解提示。
+        return self.steps > self.offers_closed
 
     def check(self):
         if self.stop_event is not None and self.stop_event.is_set():
@@ -156,17 +165,29 @@ class Session:
             raise DailyError(f"网络异常，请检查游戏连接 {s.describe()}")
         return s
 
+    def task_screen(self):
+        """等到任务界面可读，清除限时礼包，保留其他弹窗供任务核对。"""
+        return self.wait(lambda v: v.modal != RECOMMEND, "任务界面", handle_equipment=False)
+
     def wait(self, test, label, timeout=22, *, stable=0, handle_equipment=True):
         """等待期望的下一状态，网络慢只延长本次等待，绝不重发一次性操作。"""
         deadline = time.monotonic() + timeout
         since = None
         settled_view = None
         handled = None
+        closing_offer = False
         while True:
             s = self.read()
             now = time.monotonic()
-            prompt = equipment_notice(s) if handle_equipment and self.steps and not s.busy else None
-            if prompt:
+            prompt = equipment_notice(s) if handle_equipment and self.task_started and not s.busy else None
+            if s.modal == RECOMMEND:
+                # 通关领奖后也会弹出。关闭动画期间不连点，不让下层页面通过判定。
+                if not closing_offer and not s.busy and s.btn(RECOMMEND_CLOSE):
+                    self.click(s, RECOMMEND_CLOSE, "关闭限时礼包")
+                    self.offers_closed += 1
+                    closing_offer = True
+                since = None
+            elif prompt:
                 if s.modal != handled:
                     self.click(s, *prompt)
                     handled = s.modal
@@ -180,6 +201,8 @@ class Session:
                     return s
             else:
                 since = None
+            if not s.busy and s.modal != RECOMMEND:
+                closing_offer = False
             if now >= deadline:
                 raise DailyError(f"等待{label}超时，当前 {s.describe()}")
             self.pause(.14)

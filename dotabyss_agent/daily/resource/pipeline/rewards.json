@@ -2,68 +2,69 @@
   "Idle": {
     "recognition": "DirectHit",
     "action": "DoNothing",
-    "next": ["ChestReceipt", "OpenChest"]
+    "next": ["[JumpBack]CloseOffer", "ChestReceipt", "OpenChest"]
   },
   "OpenChest": {
     "max_hit": 1,
-    "next": ["[JumpBack]EquipmentNotice", "[JumpBack]LevelUp", "ChestReceipt", "ChestCooldown"]
+    "next": ["[JumpBack]CloseOffer", "[JumpBack]EquipmentNotice", "[JumpBack]LevelUp", "ChestReceipt", "ChestCooldown"]
   },
   "ChestCooldown": {
-    "next": ["IdleDone"]
+    "next": ["[JumpBack]CloseOffer", "IdleDone"]
   },
   "ChestReceipt": {
     "max_hit": 3,
-    "next": ["[JumpBack]EquipmentNotice", "[JumpBack]LevelUp", "IdleDone", "ChestReceipt"]
+    "next": ["[JumpBack]CloseOffer", "[JumpBack]EquipmentNotice", "[JumpBack]LevelUp", "IdleDone", "ChestReceipt"]
   },
   "IdleDone": {},
 
   "Gifts": {
     "recognition": "DirectHit",
     "action": "DoNothing",
-    "next": ["OpenGifts"]
+    "next": ["[JumpBack]CloseOffer", "OpenGifts"]
   },
   "OpenGifts": {
     "max_hit": 1,
-    "next": ["SelectLimited", "TakeGifts", "SelectPermanent"]
+    "next": ["[JumpBack]CloseOffer", "SelectLimited", "TakeGifts", "SelectPermanent"]
   },
   "SelectLimited": {
     "max_hit": 1,
-    "next": ["TakeGifts", "SelectPermanent"]
+    "next": ["[JumpBack]CloseOffer", "TakeGifts", "SelectPermanent"]
   },
   "SelectPermanent": {
     "max_hit": 1,
-    "next": ["TakeGifts", "CloseGifts"]
+    "next": ["[JumpBack]CloseOffer", "TakeGifts", "CloseGifts"]
   },
   "TakeGifts": {
     "max_hit": 10,
-    "next": ["[JumpBack]EquipmentNotice", "[JumpBack]LevelUp", "GiftReceipt"]
+    "next": ["[JumpBack]CloseOffer", "[JumpBack]EquipmentNotice", "[JumpBack]LevelUp", "GiftReceipt"]
   },
   "GiftReceipt": {
-    "next": ["[JumpBack]EquipmentNotice", "[JumpBack]LevelUp", "TakeGifts", "SelectPermanent", "CloseGifts"]
+    "next": ["[JumpBack]CloseOffer", "[JumpBack]EquipmentNotice", "[JumpBack]LevelUp", "TakeGifts", "SelectPermanent", "CloseGifts"]
   },
   "CloseGifts": {
     "max_hit": 1,
-    "next": ["GiftsDone"]
+    "next": ["[JumpBack]CloseOffer", "GiftsDone"]
   },
   "GiftsDone": {},
 
   "Missions": {
     "recognition": "DirectHit",
     "action": "DoNothing",
-    "next": ["OpenMissions", "TakeMissions", "MissionsDone"]
+    "next": ["[JumpBack]CloseOffer", "OpenMissions", "TakeMissions", "MissionsDone"]
   },
   "OpenMissions": {
     "max_hit": 1,
-    "next": ["TakeMissions", "MissionsDone"]
+    "next": ["[JumpBack]CloseOffer", "TakeMissions", "MissionsDone"]
   },
   "TakeMissions": {
-    "next": ["[JumpBack]EquipmentNotice", "[JumpBack]LevelUp", "MissionReceipt", "MissionsDone"]
+    "next": ["[JumpBack]CloseOffer", "[JumpBack]EquipmentNotice", "[JumpBack]LevelUp", "MissionReceipt", "MissionsDone"]
   },
   "MissionReceipt": {
-    "next": ["[JumpBack]EquipmentNotice", "[JumpBack]LevelUp", "MissionReceipt", "TakeMissions", "MissionsDone"]
+    "next": ["[JumpBack]CloseOffer", "[JumpBack]EquipmentNotice", "[JumpBack]LevelUp", "MissionReceipt", "TakeMissions", "MissionsDone"]
   },
   "MissionsDone": {},
 
+  "CloseOffer": {},
   "EquipmentNotice": {},
   "LevelUp": {}
 }

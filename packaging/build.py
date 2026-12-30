@@ -28,8 +28,16 @@ def clean_env():
     return env
 
 
-def build(out: Path):
+def build(out: Path, version: str):
     WORK.mkdir(parents=True, exist_ok=True)
+    # 正式包以发布标签为准。本地构建沿用源码的基线版本。
+    if re.fullmatch(r"v?\d+\.\d+\.\d+", version):
+        version = version.removeprefix("v")
+    else:
+        sys.path.insert(0, str(ROOT))
+        from dotabyss_agent import __version__
+        version = __version__
+    (WORK / "release-version.txt").write_text(version, encoding="ascii")
     icon = WORK / "icon.ico"
     with Image.open(ROOT / "packaging/icon.png") as img:
         img.save(icon, sizes=[(n, n) for n in (16, 24, 32, 48, 64, 128, 256)])
@@ -77,6 +85,10 @@ def report_size(exe: Path):
 
 def verify(exe: Path):
     files = report_size(exe)
+    archive = CArchiveReader(str(exe))
+    stamp = "dotabyss_agent/release-version.txt"
+    if stamp not in files or archive.extract(os.path.normpath(stamp)) != (WORK / "release-version.txt").read_bytes():
+        raise RuntimeError("更新检测所需的发布版本与构建版本不一致")
     if "PySide6/plugins/platforms/qwindows.dll" not in files:
         raise RuntimeError("缺少 Windows 窗口插件，离屏测试无法覆盖此错误")
     with tempfile.TemporaryDirectory(prefix="MaaDotAbyss-smoke-") as tmp:
@@ -102,7 +114,7 @@ def main():
     if not re.fullmatch(r"[\w.-]+", args.version):
         parser.error("版本名只允许字母、数字、下划线、点、连字符")
     out = args.out.resolve()
-    exe = build(out)
+    exe = build(out, args.version)
     verify(exe)
     # 发布包严格按文件白名单组装，避免收进已有 dist/.local 或游戏文件。
     archive = out / f"{NAME}-{args.version}-win64.zip"

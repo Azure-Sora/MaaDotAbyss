@@ -12,11 +12,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from dotabyss_agent import control
 
-# 仅屏蔽 /ping，禁止测试发现本机游戏。其余路径与双击启动相同。
+# 启动测试不连接游戏或发布服务。
 START = """
 from unittest.mock import patch
 from dotabyss_agent.gui import main
-with patch("dotabyss_agent.desktop.bridge_info", return_value=None):
+with patch("dotabyss_agent.desktop.bridge_info", return_value=None), patch("dotabyss_agent.updater.Updater.startup"):
     raise SystemExit(main())
 """
 

@@ -206,7 +206,7 @@ def start(ctx, s):
 
 
 def run(ctx):
-    s = ctx.read()
+    s = ctx.task_screen()
     if s.scene != "Tavern":
         s = navigation.home(ctx)
         ctx.click(s, s.btn("Tavern/R18/Button_Tavern_R18") or s.btn("Button_Tavern"), "进入酒馆")
