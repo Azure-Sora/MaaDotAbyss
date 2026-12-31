@@ -6,6 +6,7 @@ from unittest.mock import patch
 from abyss_refresh_test import Replay, a, frame, map_frame, node, button
 from dotabyss_agent import abyss_battle as b
 from dotabyss_agent.abyss_modes import AbyssMode
+from dotabyss_agent.device_bridge import BridgeError
 from poc.abyss_run import parse_args
 
 AUTO, COLLAPSE = b.BattleStrategy.AUTO, b.BattleStrategy.COLLAPSE
@@ -610,6 +611,100 @@ class BattleTests(unittest.TestCase):
             clock.monotonic.side_effect = itertools.count(0, .1)
             self.assertEqual(b.play_battle(dev, COLLAPSE, result_scene="ExploreResult"), 0)
             self.assertEqual(tap.call_count, 2)
+
+    def test_delayed_clear_after_third_cast_continues_abyss_once(self):
+        # 17F 最后一击时水晶先失去射线，倒计时还没归零，也还没有 Result_ 特效。
+        with patch.dict(POS, {BACK: (1078, 567)}):
+            ready = self.timed("05:30", mana=6)
+        preview = self.timed("05:30", mana=6, preview="崩坏")
+        frames = iter([ready, preview] * 3 + [
+            ready, ready, self.timed("05:30", enabled=False), frame(scene="ExplorationBattle"),
+            self.timed("05:30", finished=True), frame(scene="", busy=True)])
+        result = frame(button("/Button_Next"), scene="ExplorarionNetherResult")
+        dev = BattleDevice(result, map_frame(17))
+        led = AbyssMode.REFRESH.planner.AbyssLedger(16, 110, 0, 377)
+        messages = []
+        hits = [BACK, CENTER] * 3 + [BridgeError("(1078,567) 无 UI 命中")]
+        with patch.object(dev, "ui_tree", side_effect=lambda **kw: next(frames, dev.steps[0])), \
+                patch.object(dev, "click_ui", side_effect=hits) as tap, \
+                patch.object(a, "time") as clock, patch.object(b, "time") as ticks:
+            clock.monotonic.side_effect = itertools.count(0, .1)
+            ticks.monotonic.side_effect = itertools.count(0, .1)
+            a.resolve_room(dev, a.Candidate("battle", 645, 494, 17), led, None,
+                           log=messages.append, battle_strategy=COLLAPSE)
+        self.assertEqual(tap.call_count, 7)
+        tap.assert_called_with(1078, 567)
+        self.assertTrue(any("确认连锁 3 次" in msg for msg in messages))
+        self.assertEqual((dev.clicks, led.floor), (["/Button_Next"], 17))
+
+    def test_missed_toggle_can_reach_own_result_without_a_finish_effect(self):
+        for battle, result, error in (
+            ("ExplorationBattle", "ExploreResult", "命中 RaycastMask，但无 PointerClick 处理器"),
+            ("DisasterBattle", "DisasterResult", "无 UI 命中"),
+        ):
+            ready = dict(fight(), scene=battle)
+            frames = [ready, ready, frame(scene=battle, busy=True)]
+            frames += [frame(scene="", loading=True)] * 40 + [frame(scene=result)]
+            dev = BattleDevice()
+            with patch.object(dev, "ui_tree", side_effect=frames), patch.object(b, "time") as clock, \
+                    patch.object(dev, "click_ui", side_effect=BridgeError(error)) as tap:
+                clock.monotonic.side_effect = itertools.count(0, .5)
+                self.assertEqual(b.play_battle(dev, AUTO, result_scene=result, log=lambda *_: None), 0)
+                tap.assert_called_once_with(*POS[SWITCH + "Off"])
+
+    def test_frozen_preview_at_clear_waits_without_a_second_confirmation(self):
+        preview = self.timed("00:01", preview="崩坏")
+        frames = [fight(), preview, preview, self.timed("00:01", finished=True),
+                  frame(scene="ExplorarionNetherResult")]
+        dev = BattleDevice()
+        with patch.object(dev, "ui_tree", side_effect=frames), patch.object(b, "time") as clock, \
+                patch.object(dev, "click_ui", side_effect=[BACK, CENTER]) as tap:
+            clock.monotonic.side_effect = itertools.count(0, 2)
+            self.assertEqual(b.play_battle(dev, COLLAPSE, log=lambda *_: None), 1)
+            self.assertEqual(tap.call_count, 2)
+
+    def test_miss_wait_is_bounded_and_never_accepts_an_unrelated_result(self):
+        for last, timeout, limit in (
+            (fight(), 300, b.RESULT_GRACE),
+            (frame(scene="ExploreResult"), 300, b.RESULT_GRACE),
+            (frame(scene="", loading=True), 300, b.RESULT_LOAD_TIMEOUT),
+            (self.timed("00:00"), 4, 4),
+        ):
+            frames = itertools.chain([fight()], itertools.repeat(last))
+            dev = BattleDevice()
+            with patch.object(dev, "ui_tree", side_effect=frames), patch.object(b, "time") as clock, \
+                    patch.object(dev, "click_ui", side_effect=BridgeError("无 UI 命中")) as tap:
+                clock.monotonic.side_effect = itertools.count(0, .25)
+                with self.assertRaisesRegex(b.BattleError, "无 UI 命中.*未等到结算"):
+                    b.play_battle(dev, COLLAPSE, timeout=timeout, log=lambda *_: None)
+                self.assertLessEqual(clock.monotonic(), limit + 2)
+                tap.assert_called_once_with(*POS[BACK])
+
+    def test_miss_wait_observes_stop_even_after_finish_effect(self):
+        dev = BattleDevice()
+
+        def strategy():
+            if read.call_count == 2:
+                raise InterruptedError("停止")
+            return COLLAPSE
+
+        with patch.object(dev, "ui_tree", side_effect=[fight(), self.timed("00:00")]) as read, \
+                patch.object(b, "time") as clock, \
+                patch.object(dev, "click_ui", side_effect=BridgeError("无 UI 命中")) as tap:
+            clock.monotonic.side_effect = itertools.count(0, .1)
+            with self.assertRaises(InterruptedError):
+                b.play_battle(dev, strategy, log=lambda *_: None)
+            tap.assert_called_once_with(*POS[BACK])
+
+    def test_wrong_hit_and_unknown_dispatch_still_stop_immediately(self):
+        for hit, reason in (("/Other/Button", "命中异常"), (BridgeError("桥连接失败"), "桥连接失败")):
+            dev = BattleDevice()
+            with patch.object(dev, "click_ui", side_effect=[hit]) as tap, \
+                    patch.object(dev, "ui_tree", side_effect=[fight(), frame(scene="ExplorarionNetherResult")]) as read:
+                with self.assertRaisesRegex(b.BattleError, reason):
+                    b.play_battle(dev, COLLAPSE)
+                tap.assert_called_once_with(*POS[BACK])
+                self.assertEqual(read.call_count, 1)
 
     def test_watchdog_requires_real_countdown_progress(self):
         # 以短超时模拟持续推进的长战斗。倒计时卡住则即使 UI 还在变化也要停。

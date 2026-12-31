@@ -8,6 +8,7 @@ from typing import Callable
 from .battle_plans import (SLOTS, Action, BattleStrategy, Plan, PlanState, Situation,
                            SlotState, Strategy, StrategySource, resolve)
 from .telemetry import publish
+from .ui_tree import loading
 
 
 MAX_MANA = 10
@@ -17,10 +18,16 @@ LOW_TEAM_HP = 70
 PAIR_DELAY = 2.0
 REVIVE_COST = 6
 AFTER_LOSS_DELAY = 4.0
+RESULT_GRACE = 15.0
+RESULT_LOAD_TIMEOUT = 45.0
 
 
 class BattleError(RuntimeError):
     """战斗界面与预期不符，停止代点。"""
+
+
+class _CheckBattleEnd(BattleError):
+    """战斗操作无法继续，允许只读核对本场结算。"""
 
 
 class Chain(Enum):
@@ -226,6 +233,9 @@ def _tap(device, target: Target):
     try:
         hit = device.click_ui(target.x, target.y)
     except Exception as exc:
+        # PointerClickAt 在这几种情况下没有派发事件。连接超时或命中别的按钮不能这样处理。
+        if str(exc).endswith(("无 UI 命中", "无 PointerClick 处理器", "无 EventSystem")):
+            raise _CheckBattleEnd(f"战斗按钮点击失败：{exc}") from exc
         raise BattleError(f"战斗按钮点击失败：{exc}") from exc
     if hit != target.path and not (hit or "").startswith(target.path + "/"):
         raise BattleError(f"战斗按钮命中异常：{hit}，停止操作")
@@ -362,7 +372,7 @@ class BattleController:
                 else:
                     self._preview(device, hud, use_auto, now, log)
             elif self.closed_at is not None and now - self.closed_at > 3:
-                raise BattleError("连锁预览仍未关闭，已停止重复点击")
+                raise _CheckBattleEnd("连锁预览仍未关闭，已停止重复点击")
             return 0.08
         self.closed_at = None
         if self.opened_at is not None:
@@ -559,6 +569,33 @@ class BattleController:
         self.closed_at = now
 
 
+def _wait_for_result(device, battle_strategy, battle_scene, result_scene, deadline) -> bool:
+    """击破时射线可能先消失，旧 HUD 仍在，Result_ 特效要过几帧才出现。只读等待，不补点。"""
+    started = time.monotonic()
+    until = min(deadline, started + RESULT_GRACE)
+    finishing = False
+    while time.monotonic() < until:
+        if callable(battle_strategy):
+            resolve(battle_strategy)  # 日常任务在这里检查停止请求
+        tree = device.ui_tree(max_nodes=10 if finishing else 16000)
+        scene = tree.get("scene")
+        if scene == result_scene:
+            return True
+        if not finishing:
+            canvases = (c for c in tree.get("canvases", ())
+                        if c.get("name") == "UICanvas" and c.get("active", True))
+            if scene == battle_scene and any(_result_effect(c) or _time_left(c) == 0 for c in canvases):
+                # 已看到收尾演出，此后只查场景，沿用原战斗超时上限。
+                finishing = True
+                until = deadline
+            elif loading(tree):
+                # 可能直接切到加载画面，未采到通关特效。加载本身不能证明结算成功。
+                finishing = True
+                until = min(deadline, started + RESULT_LOAD_TIMEOUT)
+        time.sleep(0.2)
+    return False
+
+
 def play_battle(device, battle_strategy: StrategySource = BattleStrategy.AUTO, *, log=print,
                 timeout: float = 300, result_scene: str = "ExplorarionNetherResult",
                 reserve_for_shield: bool = False, allow_revive: bool = False,
@@ -574,7 +611,6 @@ def play_battle(device, battle_strategy: StrategySource = BattleStrategy.AUTO, *
     controller = BattleController(reserve_for_shield=reserve_for_shield, allow_revive=allow_revive,
                                   room="intercept" if battle_scene == "DisasterBattle" else room)
     last_fallen = None
-    finishing = False
     publish("battle_start")
 
     def finished():
@@ -583,11 +619,6 @@ def play_battle(device, battle_strategy: StrategySource = BattleStrategy.AUTO, *
 
     while time.monotonic() - progress_at < timeout:
         strategy = resolve(battle_strategy)
-        if finishing:
-            if device.ui_tree(max_nodes=10).get("scene") == result_scene:
-                return finished()
-            time.sleep(0.2)
-            continue
         # AUTO 时优先读独立开关画布，定期复查倒计时。切入手动时立即恢复全量读取。
         if (strategy is BattleStrategy.AUTO and controller.opened_at is None
                 and time.monotonic() < next_full_check):
@@ -636,15 +667,10 @@ def play_battle(device, battle_strategy: StrategySource = BattleStrategy.AUTO, *
             if remaining and (lowest_time is None or remaining < lowest_time):
                 lowest_time = remaining
                 progress_at = now
-        except BattleError:
-            # 点下的瞬间可能正好击破 Boss，先复读一帧，绝不在结算动画上补点。
-            fresh = device.ui_tree(max_nodes=16000)
-            if fresh.get("scene") == result_scene:
+        except _CheckBattleEnd as exc:
+            log(f"  [战斗] {exc}，等待结算，不再点击战斗按钮")
+            if _wait_for_result(device, battle_strategy, battle_scene, result_scene, progress_at + timeout):
                 return finished()
-            if not any(_result_effect(c) or _time_left(c) == 0
-                       for c in fresh.get("canvases", ()) if c["name"] == "UICanvas"):
-                raise
-            finishing = True
-            delay = 0.2
+            raise BattleError(f"{exc}，未等到结算页，停止点击") from exc
         time.sleep(delay)
     raise BattleError("战斗长时间无进展，未进入结算页")
