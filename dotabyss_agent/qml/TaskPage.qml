@@ -11,6 +11,7 @@ ColumnLayout {
     required property string startText
     required property Component setup
     required property Component board
+    property Component workspace: null
     readonly property var record: own ? run : (app.records.find(r => r.owner === key) || ({}))
     readonly property bool tight: height - shell.banner.height < 532
     readonly property int gutter: shell.narrow || tight ? 10 : 14
@@ -63,7 +64,13 @@ ColumnLayout {
             }
         }
     }
+    Loader {
+        visible: !!page.workspace
+        Layout.fillWidth: true; Layout.fillHeight: true
+        sourceComponent: page.workspace
+    }
     RowLayout {
+        visible: !page.workspace
         Layout.fillWidth: true
         Layout.fillHeight: true
         spacing: page.gutter
@@ -72,14 +79,14 @@ ColumnLayout {
             Layout.minimumWidth: page.panelWidth
             Layout.maximumWidth: page.panelWidth
             Layout.fillHeight: true
-            sourceComponent: page.setup
+            sourceComponent: page.workspace ? null : page.setup
         }
         Loader {
             objectName: page.live ? "live" : "overview"
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.minimumWidth: 0
-            sourceComponent: page.board
+            sourceComponent: page.workspace ? null : page.board
         }
     }
 }

@@ -16,6 +16,7 @@ Panel {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: card.small ? 11 : 14
+        anchors.rightMargin: 34
         spacing: 3
         RowLayout {
             Layout.fillWidth: true
@@ -23,7 +24,7 @@ Panel {
             Relic { name: "claim_idle_reward"; size: card.small ? 22 : 25 }
             LabelText {
                 Layout.fillWidth: true
-                text: "战利品"; color: Theme.strong
+                text: card.board.page.old ? "战利品" : "代码与结算"; color: Theme.strong
                 font.pixelSize: card.small ? 14 : 15; font.weight: Font.DemiBold
             }
             AppButton {

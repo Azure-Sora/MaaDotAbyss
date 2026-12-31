@@ -28,7 +28,7 @@ Panel {
         spacing: 0
         RowLayout {
             Layout.leftMargin: route.board.pad - 4
-            Layout.rightMargin: 3
+            Layout.rightMargin: route.page.monitor ? 32 : 3
             Layout.fillWidth: true
             Layout.fillHeight: false
             Layout.preferredHeight: route.board.small ? 32 : 36
@@ -66,7 +66,7 @@ Panel {
             Item { Layout.fillWidth: true }
             AppButton {
                 objectName: "toggle-preview"
-                visible: route.page.live
+                visible: route.page.live && route.page.monitor
                 glyph: route.preview ? "map" : "screen"; small: true; kind: "link"
                 text: route.preview ? "返回地图" : "游戏画面"
                 onClicked: route.page.preview = !route.page.preview

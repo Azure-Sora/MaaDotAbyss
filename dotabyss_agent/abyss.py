@@ -14,7 +14,9 @@ from .abyss_plan import Candidate, FINAL_FLOOR, GOLD_BAG_PRICE, Route, pick_debu
 from .abyss_ui import VIEW_H, VIEW_W, _walk_path, hud_from_tree, read_candidates, shop_routes
 from .abyss_vision import CodeVision, received_region
 from .config import LOCAL_DIR
+from .device_bridge import BridgeError
 from .telemetry import publish
+from . import harvest
 from .ui_tree import loading, observe_buttons, wait_transition_done, walk as _walk_active
 
 
@@ -532,6 +534,101 @@ def _ack_received_page(device, led: Ledger, brain, log=print, tree: dict | None 
         log("  获得代码页定色失败，先计入总数")
 
 
+def _inspect_rewards(device, tree, source, floor, log=print):
+    """发奖浮层只读图标。战斗结算页可打开详情，返回原页后才允许翻页。"""
+    cells = harvest.read_cells(device, tree, source)
+    if not cells:
+        return tree
+    scene = tree.get("scene")
+    parents = [n["name"] for n in _front_popups(tree)]
+    action = _next_button(tree) if source == "battle" else _result_layer(_front_popups(tree))
+    targets = [key for key, _ in cells]
+
+    def original(t):
+        if t.get("scene") != scene or [n["name"] for n in _front_popups(t)] != parents:
+            return False
+        if source == "battle":
+            if parents or not action or _result_state(t) != action:
+                return False
+        elif not action or action[0] != "Popup_NetherRewards(Clone)" or _result_layer(_front_popups(t)) != action:
+            return False
+        return [harvest.target(n, p) for n, p, _ in harvest.slots(t, source)] == targets
+
+    # 截图与读树之间也可能切页，不能拿截图前的坐标直接点。
+    tree = _ready_tree(device, original, "核对奖励格", timeout=3, quiet=0)
+    entries = [entry for _, entry in cells]
+    origin = "unknown"
+    if source == "reward":
+        # Popup_NetherRewards 的 Block 会盖住仍标为 interactable 的缩略图。
+        # 只读角标，返回后由 _result_step 按原流程关闭已核对的顶层奖励页。
+        harvest.name_bags(entries, getattr(device, "_weapon_names", {}))
+        if len(parents) >= 2:
+            origin = {"Popup_NetherEvent(Clone)": "event", _TREASURE: "treasure"}.get(parents[-2], "unknown")
+    elif source == "battle":
+        tree = _inspect_battle_items(device, tree, cells, original, log)
+    publish("items", source=source, floor=floor, entries=entries, origin=origin)
+    labels = [f'{e["tier"]}{e["name"]} ×{e["count"]}' for e in entries if e["bag"] or source == "battle"]
+    if labels:
+        log("  [收获] " + "、".join(labels))
+    return tree
+
+
+def _inspect_battle_items(device, tree, cells, original, log):
+    def detail(t):
+        popups = _front_popups(t)
+        if t.get("scene") == "ExplorarionNetherResult" and len(popups) == 1:
+            name = popups[0]["name"]
+            if name in (harvest.DETAIL, "Popup_ItemDetail(Clone)"):
+                return _button(t, "/" + name + "/Box/Popup_Close")
+
+    known = getattr(device, "_weapon_names", {})
+    targets = [key for key, _ in cells]
+    for key, entry in cells:
+        mark = entry["mark"]
+        if entry["bag"] and mark and mark in known:
+            entry["name"] = known[mark]
+            continue
+        if not key:
+            continue
+        y, x, path = key
+        if not (0 < x < VIEW_W and 0 < y < VIEW_H) or targets.count(key) != 1:
+            continue
+        try:
+            hit = device.click_ui(x, y)
+        except BridgeError as exc:
+            # 仅处理桥明确在分发点击之前拒绝的遮挡。断连、误点或切页不能推断为成功。
+            if str(exc) != f"({x},{y}) 命中 Block，但无 PointerClick 处理器":
+                raise
+            tree = _ready_tree(device, original, "核对被遮挡的结算页", timeout=3)
+            harvest.name_bags([entry], known)
+            log("  [收获] 奖励格被遮挡，按图标记录")
+            continue
+        if hit != path and not (hit or "").startswith(path + "/"):
+            raise AbyssStop("奖励格命中异常，未继续点击")
+        try:
+            tree = _ready_tree(device, detail, "奖励道具详情", timeout=3, quiet=.25)
+        except AbyssStop:
+            # 部分奖励图标可命中但无详情。只有仍在原页时才允许继续。
+            tree = _ready_tree(device, original, "核对原奖励页", timeout=2)
+            log("  [收获] 无详情，保留奖励格记录")
+            continue
+        popup = _front_popups(tree)[-1]
+        name = harvest.detail_name(popup)
+        if name and (not entry["bag"] or "袋" in name):
+            entry["name"] = name
+            if entry["bag"] and mark:
+                known[mark] = name
+        if entry["bag"] and entry["tier"] in ("未知", "普通"):
+            # 小图的蓝白问号可能盖过少量袋身颜色，再用详情大图确认。
+            tier = harvest.detail_tier(device, popup)
+            if tier != "未知":
+                entry["tier"] = tier
+        device.click_by_path(detail(tree))
+        tree = _ready_tree(device, original, "返回原奖励页", timeout=6, quiet=.2)
+    device._weapon_names = known
+    return tree
+
+
 def _result_step(device, led: Ledger, brain, log=print, tree: dict | None = None) -> bool:
     """先处理顶层结果，再处理选码、旧版提示和结算按钮。返回是否有动作。
     每个点击后等转场播完再返回——点太快打断 CommonLoad 会卡 LOADING（2026-09-01）。"""
@@ -557,6 +654,8 @@ def _result_step(device, led: Ledger, brain, log=print, tree: dict | None = None
         elif name == "Popup_FullScreen_AbyssCodeLvUp(Clone)":
             # 升级在选卡时已经记账，下一次直接掉落不能沿用这次的去重标记。
             led.grant_ack_pending = None
+        if name == "Popup_NetherRewards(Clone)" and AbyssMode.for_ledger(led) is AbyssMode.REFRESH:
+            fresh = _inspect_rewards(device, fresh, "reward", led.floor, log)
         device.click_by_path(close)
         if name not in ("Popup_HintBoxNetherEvent(Clone)", _TREASURE):
             publish("grid", tree=fresh, source="reward", floor=led.floor)
@@ -589,6 +688,8 @@ def _result_step(device, led: Ledger, brain, log=print, tree: dict | None = None
         fresh = _ready_tree(device, _result_state, "结算按钮")
         if _result_state(fresh) != path:
             return False
+        if fresh.get("scene") == "ExplorarionNetherResult" and AbyssMode.for_ledger(led) is AbyssMode.REFRESH:
+            fresh = _inspect_rewards(device, fresh, "battle", led.floor, log)
         device.click_by_path(path)
         log(f"  点击 {path.rsplit('/', 1)[-1]}")
         _ready_tree(device, lambda t: t.get("scene") != tree.get("scene") or _result_state(t) != path,
@@ -1184,6 +1285,7 @@ def _resolve_event(device, led: Ledger, brain, log=print, *,
         title, p = options[k]["title"], parsed[k]
         log(f"  事件『{title}』效果={p!r}")
         _choose_event_card(device, tree, title, log)
+        publish("event_choice", coins=p["coin_gain"], keys=p["key_gain"])
         led.hp_lost_pct = max(0, led.hp_lost_pct + p["hp_cost"] - p["hp_gain"])
         led.erosion = max(0, led.erosion - p["erosion_gain"] + effective_erosion_cost(p))
         led.coins = max(0, led.coins + p["coin_gain"] - p["coin_cost"])
@@ -1295,14 +1397,20 @@ def _shop_buy_one(device, offer: dict, led: Ledger, log=print, *, final_shop=Fal
             return "sold"
 
     tree = _ready_tree(device, purchased, "商店发奖")
+    reward = {}
     if _overlay_present(tree):
         close = _overlay_close_btn(tree)
         if not close or "/Popup_NetherShop(" in close:
             raise AbyssStop("商店奖励页未找到关闭按钮")
+        if offer.get("bag") and AbyssMode.for_ledger(led) is AbyssMode.REFRESH:
+            bags = [entry for _, entry in harvest.read_cells(device, tree, "reward") if entry["bag"]]
+            if len(bags) == 1:
+                reward = dict(tier=bags[0]["tier"], mark=bags[0]["mark"])
         device.click_by_path(close)
         _ready_tree(device, lambda t: purchased(t) == "sold", "商品售罄")
     led.coins = coins - offer["price"]
-    publish("purchase", floor=led.floor, name=offer["name"], price=offer["price"])
+    publish("purchase", floor=led.floor, name=offer["name"], price=offer["price"],
+            code=offer["code"], bag=offer.get("bag", False), **reward)
     if offer["code"]:
         led.grant(offer["name"], offer["color"])
 
@@ -1562,6 +1670,8 @@ def _send_items(device, log=print) -> None:
     """游戏已将稀有物品排在前面。每选一件，都等待安全箱格数和列表选中状态同步。"""
     tree = _ready_tree(device, _read_send_box, "安全箱物品加载")
     box = _read_send_box(tree)
+    visible = dict(harvest.read_cells(device, tree, "send")) if box.choices else {}
+    selected = []
     while box.filled < box.capacity and box.choices:
         y, x, path = box.choices[0]
         hit = device.click_ui(x, y)
@@ -1575,17 +1685,19 @@ def _send_items(device, log=print) -> None:
 
         tree = _ready_tree(device, advanced, "安全箱选中物品", quiet=0.2)
         box = _read_send_box(tree)
+        if (y, x, path) in visible:
+            selected.append(visible[(y, x, path)])
         log(f"  [安全箱] 已放入 {box.filled}/{box.capacity}")
     if box.filled and box.confirm:
         device.click_by_path(box.confirm)
-        log(f"  [安全箱] 寄送前 {box.filled} 件物品")
+        log(f"  [安全箱] 寄送 {box.filled} 格物品")
     else:
         device.click_by_path(box.cancel)
         log("  [安全箱] 没有可寄送的物品")
     _ready_tree(device, lambda t: not any(on and n["name"] == _SEND_POPUP
                                          for n, on in _walk_active_tree(t)), "安全箱关闭")
     if box.filled and box.confirm:
-        publish("sent", count=box.filled)
+        publish("sent", count=box.filled, entries=selected)
 
 
 _RETURN_CONFIRM = "/Popup_Confirm_Button2(Clone)/Box/Contents/Popup_ButtonSet2/Button_Confirm"
@@ -1663,6 +1775,7 @@ def reconcile(device, led: Ledger, log=print, tree=None) -> dict:
         if old is not None and old != v:
             diff[k] = (old, v)
         setattr(led, k, v)
+    publish("balance", **hud)
     if diff:
         log(f"  [对账] HUD 回填: {diff}")
     return diff
@@ -2259,6 +2372,8 @@ def enter_run(device, start_floor: int = 1, log=print, *, mode=AbyssMode.REFRESH
         tree = _ready_tree(device, lambda t: _map_mode(t) and _map_ready(t), "深渊地图版本")
         _check_map_mode(tree, mode, required=True)
         log(f"[入场] 已在{mode.label}地图，继续当前进度")
+        if mode is AbyssMode.REFRESH:
+            tree = _leave_inventory(device, tree)
         # 在续行已扣券、仍有安全箱的状态接手，须等寄送完成后再打开持码列表。
         if _button(tree, _SEND_BUTTONS + "Button_Cancel"):
             tree = _finish_continuation(device, mode, tree, log)
@@ -2428,9 +2543,12 @@ def _choose_room(device, cands, led: Ledger, log=print) -> Candidate:
                 publish("plan", id=room.node_id, route=(room.type,))
                 return room
         else:
-            room, route = mode.planner.plan_route(cands, led)
+            ranked = mode.planner.ranked_routes(cands, led)
+            _, room, route = ranked[0]
             if room.visible:
-                publish("plan", id=room.node_id, route=route)
+                decision = mode.planner.decisions(cands, led, ranked=ranked)
+                publish("plan", id=room.node_id, route=route, decision=decision)
+                log(f"  [选路] {decision['name']} · {decision['reason']}")
                 if route[-1] == "boss":
                     shops = [f"{i}F" for i, kind in enumerate(route, led.floor + 1) if kind == "shop"]
                     log(f"  至 {led.floor + len(route)}F 预计普通战斗 {route.count('battle')}，"
@@ -2451,9 +2569,25 @@ def _choose_room(device, cands, led: Ledger, log=print) -> Candidate:
         cands = read_candidates(device, current_floor=led.floor, log=log)
 
 
+def _leave_inventory(device, tree):
+    """接手时若清单已打开，只关闭已知页面，助手不主动打开清单。"""
+    names = [n["name"] for n in _front_popups(tree)]
+    if names not in ([harvest.LIST], [harvest.LIST, harvest.DETAIL],
+                     [harvest.LIST, "Popup_ItemDetail(Clone)"]):
+        return tree
+    while names:
+        path = _button(tree, "/" + names.pop() + "/Box/Popup_Close")
+        if not path:
+            raise AbyssStop("道具页关闭键不可用，请先回到地图")
+        device.click_by_path(path)
+        tree = _ready_tree(device, lambda t: [n["name"] for n in _front_popups(t)] == names,
+                           "关闭道具页", timeout=6)
+    return tree
+
+
 def run_to_floor(device, led: Ledger, brain=None, log=print,
                  max_rooms: int = FINAL_FLOOR, settle_mode: str = "settle", *,
-                 battle_strategy: StrategySource = BattleStrategy.AUTO) -> dict:
+                 battle_strategy: StrategySource = BattleStrategy.AUTO, route_for=None) -> dict:
     """监督式主循环：推进房间直到 max_rooms 或到达 target_floor 的续行点结算。
     settle_mode="takeover" 时到层不帰還，停在续行界面等人工接管（status=takeover）。"""
     mode = AbyssMode.for_ledger(led)
@@ -2500,6 +2634,8 @@ def run_to_floor(device, led: Ledger, brain=None, log=print,
                 return {"status": "settled", "floor": led.floor, "rooms": rooms}
             continue
         reconcile(device, led, log=log, tree=tree)
+        if route_for and mode is AbyssMode.REFRESH:
+            led.route_plan = route_for(max(0, led.floor - 1))
         # 从暂停中的房间恢复时只处理该房弹窗，绝不点穿未知覆盖层。
         if _event_overlay_present(tree):
             _resolve_event(device, led, brain, log=log, battle_strategy=battle_strategy)
@@ -2535,13 +2671,18 @@ def run_to_floor(device, led: Ledger, brain=None, log=print,
         if not cands:
             continue  # 回到统一加载判断，重读延迟挂出的弹窗和地图
         pending = 0
+        if route_for and mode is AbyssMode.REFRESH:
+            led.route_plan = route_for(led.floor)
         room = _choose_room(device, cands, led, log)
         if room.type == "unknown":
             raise AbyssStop("无法识别候选房型，未进房")
         log(f"[{rooms + 1}] 进入 {led.floor + 1}F 侵蚀{led.erosion} 币{led.coins} 钥匙{led.keys} → {room.type} @ ({room.x},{room.y})")
         try:
             enter_room(device, room, log=log)
-            publish("entered", id=room.node_id, floor=led.floor + 1, kind=room.type)
+            if mode is AbyssMode.REFRESH and room.type == "elite":
+                led.elite_floors.add(led.floor + 1)
+            publish("entered", id=room.node_id, floor=led.floor + 1, kind=room.type,
+                    coins=led.coins, keys=led.keys)
             resolve_room(device, room, led, brain, log=log, battle_strategy=battle_strategy)
         except Exception as e:
             if isinstance(e, AbyssStop) or ZOMBIE_POPUP_MSG in str(e):

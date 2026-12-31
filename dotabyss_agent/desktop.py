@@ -13,6 +13,7 @@ from .abyss_ui import read_map
 from .battle_plans import BattleStrategy, PlanState
 from .device_bridge import bridge_info, bridge_post, read_overview
 from .engine import Busy, RunEngine, _Cancelled
+from .settings import read_json, write_json
 from .strategy_editor import editor_specs, simulate
 from .telemetry import map_nodes
 from .updater import Updater
@@ -103,6 +104,8 @@ class Desktop(QObject):
         self._trial = None
         self._recent = []
         self._records = engine.history()
+        self._panels = self.prefs.directory / "abyss_panels.json"
+        self._folded = read_json(self._panels, {})
         self._today = date.today()
         self._port = -1
         self._overview = {}
@@ -146,6 +149,34 @@ class Desktop(QObject):
     @Property("QVariantMap", notify=optionsChanged)
     def options(self):
         return {"daily": self.prefs.daily, **self.prefs.abyss}
+
+    @Slot(str, result=bool)
+    def collapsed(self, tag):
+        return self._folded.get(tag) is True
+
+    @Slot(str, bool)
+    def collapse(self, tag, value):
+        self._folded[tag] = value
+        try:
+            write_json(self._panels, self._folded)
+        except OSError as exc:
+            self.notice.emit(f"折叠状态仅保留在本次会话 · {exc}")
+
+    @Property("QVariantMap", notify=optionsChanged)
+    def routes(self):
+        book = self.prefs.routes
+        return dict(plans=book.rows, schedule=book.schedule, error=book.error)
+
+    @Slot(str, "QVariantMap", result=str)
+    def changeRoute(self, op, data):
+        try:
+            key = self.engine.change_route(op, data)
+        except (Busy, ValueError, TypeError, KeyError, OSError) as exc:
+            self.notice.emit(str(exc))
+            return ""
+        self.optionsChanged.emit()
+        self.refresh()
+        return key
 
     @Property("QVariantList", notify=optionsChanged)
     def strategies(self):
@@ -289,6 +320,14 @@ class Desktop(QObject):
         self.optionsChanged.emit()
         self.refresh()
         return True
+
+    @Property("QVariantList", notify=historyChanged)
+    def earnedRoutes(self):
+        return sorted({r["route"] for r in self.engine.earnings.rows})
+
+    @Slot(int, int, int, str, result="QVariantMap")
+    def earnings(self, days, difficulty, target, route):
+        return self.engine.earnings.report(days, difficulty, target, route)
 
     @Slot(str, result=str)
     def logs(self, run_id):

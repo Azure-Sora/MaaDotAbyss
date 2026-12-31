@@ -9,10 +9,15 @@ ColumnLayout {
     readonly property var records: shell.app.records
     objectName: "history"
     spacing: 0
+    property bool earnings: false
     PageHeading {
         shell: page.shell
         title: "运行记录"
-        subtitle: "保留最近 30 次，点击记录查看日志"
+        subtitle: page.earnings ? "刷新版深渊 · 按实际选路方案比较收益" : "保留最近 30 次，点击记录查看日志"
+        Segment {
+            objectName: "history-tab"; items: ["运行记录", "收益统计"]; index: page.earnings ? 1 : 0
+            cellWidth: 88; onSelected: i => page.earnings = !!i
+        }
         AppButton {
             visible: page.shell.busy
             kind: "normal"; glyph: "right"; trailing: true
@@ -20,7 +25,12 @@ ColumnLayout {
             onClicked: page.shell.pageKey = page.shell.run.owner
         }
     }
+    EarningsPanel {
+        app: page.shell.app; visible: page.earnings
+        Layout.fillWidth: true; Layout.fillHeight: true
+    }
     Panel {
+        visible: !page.earnings
         Layout.fillWidth: true
         Layout.fillHeight: true
         ColumnLayout {

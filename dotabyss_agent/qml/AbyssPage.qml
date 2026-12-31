@@ -15,78 +15,33 @@ TaskPage {
     readonly property int finalFloor: Math.ceil(cfg.target / 10) * 10
     key: version
     title: "深渊探索"
-    summary: (old ? "旧版深渊" : "刷新版  ·  禁踏领域") + (app.overview.scene === "Home"
+    summary: monitor && record.id ? ((old ? "旧版" : "刷新版" + (record.difficulty ? " · 难度 " + record.difficulty : ""))
+             + "  ·  " + Theme.statusText(record.status) + "  ·  " + (record.started || ""))
+             : (old ? "旧版深渊" : "刷新版  ·  禁踏领域") + (app.overview.scene === "Home"
         ? "  ·  请先打开深渊入口" : old ? "  ·  检查点出发或接手地图"
-        : app.overview.scene === "Nether" ? "  ·  沿用当前地图难度" : "  ·  难度 " + cfg.difficulty)
-    startText: "开始探索"
-    ready: valid
+        : app.overview.scene === "Nether" ? "  ·  接手沿用游戏难度，选路使用难度 " + cfg.difficulty + " 配置" : "  ·  难度 " + cfg.difficulty)
+    property bool monitor: live || (own && !!run.id)
+    onLiveChanged: { if (live || own) monitor = true; preview = false }
+    onVersionChanged: monitor = live || (own && !!run.id)
+    onMonitorChanged: if (!monitor) preview = false
+    startText: app.overview.scene === "Nether" && app.overview.version === version ? "继续探索"
+               : monitor && record.id ? "再次探索" : "开始探索"
+    ready: valid && (old || !app.routes.error)
     function save(changes) { return app.save(version, changes) }
 
     setup: ColumnLayout {
         spacing: abyssPage.gutter
         Panel {
             Layout.fillWidth: true
-            Layout.fillHeight: true
+            implicitHeight: config.implicitHeight + 8
             ColumnLayout {
+                id: config
                 anchors.fill: parent
                 anchors.margins: 1
                 spacing: 0
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.margins: 9
-                    implicitHeight: abyssPage.tight ? 38 : 42
-                    color: Theme.rail
-                    radius: 6
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.margins: 2
-                        spacing: 2
-                        Repeater {
-                            model: ["refresh", "classic"]
-                            AbstractButton {
-                                id: tab
-                                required property string modelData
-                                readonly property bool current: modelData === abyssPage.version
-                                readonly property color tint: modelData === "refresh" ? Theme.lilac : Theme.blue
-                                objectName: "version-" + modelData
-                                text: modelData === "refresh" ? "刷新版" : "旧版"
-                                Layout.preferredWidth: 1
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                hoverEnabled: true
-                                focusPolicy: Qt.StrongFocus
-                                Accessible.role: Accessible.RadioButton
-                                Accessible.checked: current
-                                Accessible.name: text + "深渊"
-                                HoverHandler { cursorShape: Qt.PointingHandCursor }
-                                onClicked: abyssPage.shell.pageKey = modelData
-                                background: Rectangle {
-                                    radius: 5
-                                    color: tab.current ? Theme.wash(tab.tint, 0.17) : tab.hovered ? Theme.panel : "transparent"
-                                    border.color: tab.visualFocus ? Theme.strong : tab.current ? Theme.wash(tab.tint, 0.47) : "transparent"
-                                }
-                                contentItem: Item {
-                                    RowLayout {
-                                        anchors.centerIn: parent
-                                        spacing: 7
-                                        Relic { name: tab.modelData; size: 24 }
-                                        LabelText {
-                                            text: tab.text; font.pixelSize: 14; font.weight: Font.DemiBold
-                                            color: tab.current ? tab.tint : Theme.text
-                                        }
-                                        Glyph {
-                                            name: "play"; solid: true; color: Theme.mint; size: 11
-                                            visible: abyssPage.shell.busy && abyssPage.run.owner === tab.modelData
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
                 OptionRow {
                     visible: !abyssPage.old
-                    title: "新局难度"
+                    title: abyssPage.app.overview.scene === "Nether" ? "接手选路难度" : "新局难度"
                     sprite: "elite"
                     line: false
                     enabled: !abyssPage.live
@@ -139,8 +94,8 @@ TaskPage {
                     title: "战斗策略"
                     sprite: abyssPage.cfg.battle_strategy === "auto" ? "adventure_intercept" : "collapse"
                     StrategyPicker {
-                        objectName: abyssPage.live ? "live-strategy" : "battle-strategy"
-                        implicitWidth: abyssPage.shell.narrow ? 113 : 125
+                        objectName: "battle-strategy"
+                        implicitWidth: abyssPage.shell.narrow ? 150 : 193
                         Accessible.name: "战斗策略"
                         app: abyssPage.app
                         selected: abyssPage.live ? abyssPage.run.strategy : abyssPage.cfg.battle_strategy
@@ -216,4 +171,128 @@ TaskPage {
         AdvancedSheet { id: more; page: abyssPage }
     }
     board: AbyssBoard { page: abyssPage }
+    workspace: ColumnLayout {
+        spacing: abyssPage.gutter
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+            Rectangle {
+                Layout.preferredWidth: 224
+                Layout.margins: 0
+                implicitHeight: abyssPage.tight ? 38 : 42
+                color: Theme.rail
+                radius: 6
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: 2
+                    spacing: 2
+                    Repeater {
+                        model: ["refresh", "classic"]
+                        AbstractButton {
+                            id: tab
+                            required property string modelData
+                            readonly property bool current: modelData === abyssPage.version
+                            readonly property color tint: modelData === "refresh" ? Theme.lilac : Theme.blue
+                            objectName: "version-" + modelData
+                            text: modelData === "refresh" ? "刷新版" : "旧版"
+                            Layout.preferredWidth: 1
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            hoverEnabled: true
+                            focusPolicy: Qt.StrongFocus
+                            Accessible.role: Accessible.RadioButton
+                            Accessible.checked: current
+                            Accessible.name: text + "深渊"
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            onClicked: abyssPage.shell.pageKey = modelData
+                            background: Rectangle {
+                                radius: 5
+                                color: tab.current ? Theme.wash(tab.tint, 0.17) : tab.hovered ? Theme.panel : "transparent"
+                                border.color: tab.visualFocus ? Theme.strong : tab.current ? Theme.wash(tab.tint, 0.47) : "transparent"
+                            }
+                            contentItem: Item {
+                                RowLayout {
+                                    anchors.centerIn: parent
+                                    spacing: 7
+                                    Relic { name: tab.modelData; size: 24 }
+                                    LabelText {
+                                        text: tab.text; font.pixelSize: 14; font.weight: Font.DemiBold
+                                        color: tab.current ? tab.tint : Theme.text
+                                    }
+                                    Glyph {
+                                        name: "play"; solid: true; color: Theme.mint; size: 11
+                                        visible: abyssPage.shell.busy && abyssPage.run.owner === tab.modelData
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Item { Layout.fillWidth: true }
+            OverflowText {
+                visible: abyssPage.live && (body.contentY > 90 || !abyssPage.monitor)
+                color: Theme.gold; font.weight: Font.DemiBold
+                Layout.maximumWidth: abyssPage.shell.narrow ? 146 : 296
+                text: "第 " + Math.max(abyssPage.run.ledger?.floor || 0, abyssPage.run.view?.room?.floor || 0)
+                    + " / " + (abyssPage.run.target || abyssPage.cfg.target) + " 层  ·  " + Theme.room(abyssPage.run.view?.room?.kind)
+            }
+            Segment {
+                objectName: "abyss-tab"; items: ["探索配置", "运行监控"]
+                cellWidth: 104; index: abyssPage.monitor ? 1 : 0
+                onSelected: i => abyssPage.monitor = !!i
+            }
+        }
+        Flickable {
+            id: body
+            objectName: "abyss-scroll"
+            // Qt 的软件渲染器可能在视口外绘制 Shape，单独合成可滚动区域。
+            layer.enabled: GraphicsInfo.api === GraphicsInfo.Software
+            Layout.fillWidth: true; Layout.fillHeight: true
+            clip: true; contentHeight: content.implicitHeight + 6
+            boundsBehavior: Flickable.StopAtBounds; flickableDirection: Flickable.VerticalFlick
+            ScrollBar.vertical: ScrollBar {}
+            Rectangle {
+                visible: body.layer.enabled
+                width: body.width; height: body.height; y: body.contentY
+                color: Theme.base; z: -1
+            }
+            Connections {
+                target: abyssPage
+                function onMonitorChanged() { body.contentY = 0 }
+                function onVersionChanged() { body.contentY = 0 }
+            }
+            RowLayout {
+                id: content
+                width: body.width - 12
+                spacing: abyssPage.gutter
+                Loader {
+                    objectName: "setup"
+                    Layout.alignment: Qt.AlignTop
+                    Layout.preferredWidth: Math.round(Math.max(290, content.width * 0.43))
+                    visible: !abyssPage.monitor
+                    sourceComponent: abyssPage.setup
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true; Layout.alignment: Qt.AlignTop; Layout.minimumWidth: 0
+                    spacing: abyssPage.gutter
+                    Loader {
+                        objectName: abyssPage.live ? "live" : "overview"
+                        Layout.fillWidth: true; Layout.minimumWidth: 0
+                        sourceComponent: abyssPage.board
+                    }
+                    RouteSettings {
+                        Layout.fillWidth: true; page: abyssPage
+                        visible: !abyssPage.monitor && !abyssPage.old
+                    }
+                    AppButton {
+                        visible: !abyssPage.monitor
+                        text: "管理战斗与选路策略"
+                        kind: "quiet"; glyph: "right"; trailing: true; Layout.alignment: Qt.AlignRight
+                        onClicked: abyssPage.shell.pageKey = "strategies"
+                    }
+                }
+            }
+        }
+    }
 }

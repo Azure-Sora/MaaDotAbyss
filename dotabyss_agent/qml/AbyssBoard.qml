@@ -7,9 +7,8 @@ ColumnLayout {
     required property var page
     readonly property var record: page.record
     readonly property bool history: !page.live && !!record.id
-    property bool showPlan: false
-    readonly property bool past: history && !showPlan
-    readonly property bool showRecord: past || page.live
+    readonly property bool past: history && page.monitor
+    readonly property bool showRecord: past || (page.live && page.monitor)
     readonly property var report: showRecord ? record.view || ({}) : ({})
     readonly property var game: page.app.overview
     readonly property bool attached: !page.shell.busy && !showRecord && game.version === page.version
@@ -26,17 +25,16 @@ ColumnLayout {
     readonly property bool mapOpen: !page.shell.busy && game.version === page.version && game.scene === "Nether" && game.floor != null
     readonly property bool currentMap: mapOpen && !showRecord && !!game.chart
     readonly property var charts: currentMap ? [game.chart] : report.charts || []
-    onMapOpenChanged: if (mapOpen && !page.own) showPlan = true
+
     property int selected: -1
     readonly property int index: selected >= 0 && selected < charts.length ? selected : charts.length - 1
     readonly property var chart: charts[index] || ({})
     spacing: page.gutter
     Connections {
         target: abyssBoard.page
-        function onVersionChanged() { abyssBoard.showPlan = false; abyssBoard.selected = -1 }
-        function onLiveChanged() { abyssBoard.showPlan = false; abyssBoard.selected = -1 }
-        function onFinalFloorChanged() { if (abyssBoard.history) abyssBoard.showPlan = true }
-        function onStartFloorChanged() { if (abyssBoard.history) abyssBoard.showPlan = true }
+        function onVersionChanged() { abyssBoard.selected = -1 }
+        function onLiveChanged() { abyssBoard.selected = -1 }
+        function onMonitorChanged() { abyssBoard.selected = -1 }
     }
     component Metric: RowLayout {
         id: metric
@@ -79,10 +77,10 @@ ColumnLayout {
                 AppButton {
                     visible: abyssBoard.history
                     objectName: "toggle-plan"
-                    text: abyssBoard.past ? (abyssBoard.mapOpen ? "当前地图" : "查看计划") : "上次探索"
+                    text: abyssBoard.past ? "返回配置" : "上次探索"
                     glyph: "right"; trailing: true; kind: "link"; small: true
                     Layout.rightMargin: -6
-                    onClicked: { abyssBoard.showPlan = !abyssBoard.showPlan; abyssBoard.selected = -1 }
+                    onClicked: { abyssBoard.page.monitor = !abyssBoard.page.monitor; abyssBoard.selected = -1 }
                 }
                 OverflowText {
                     visible: !abyssBoard.history
@@ -140,26 +138,62 @@ ColumnLayout {
             }
         }
     }
-    RoutePanel {
-        Layout.preferredHeight: 260
-        Layout.minimumHeight: 155
-        board: abyssBoard
-        Layout.fillHeight: true
-        Layout.fillWidth: true
-    }
     RowLayout {
-        spacing: abyssBoard.page.gutter
-        Layout.fillWidth: true
-        Layout.preferredHeight: abyssBoard.small ? 118 : Math.min(158, Math.round(abyssBoard.height * 0.26))
-        Layout.fillHeight: false
-        Layout.minimumHeight: abyssBoard.small ? 118 : 129
-        BattleCard { board: abyssBoard; Layout.fillHeight: true; Layout.fillWidth: true; Layout.preferredWidth: 1 }
-        LootCard { board: abyssBoard; Layout.fillHeight: true; Layout.fillWidth: true; Layout.preferredWidth: 1 }
+        visible: abyssBoard.page.monitor && abyssBoard.page.live
+        Layout.fillWidth: true; spacing: 10
+        LabelText { text: "战斗策略"; color: Theme.text }
+        StrategyPicker {
+            objectName: "live-strategy"
+            app: abyssBoard.page.app; selected: abyssBoard.page.run.strategy || abyssBoard.page.cfg.battle_strategy
+            Layout.fillWidth: true; Layout.preferredWidth: 150
+            onChosen: key => abyssBoard.page.save({battle_strategy: key})
+        }
+        LabelText { visible: !abyssBoard.page.old; text: "临时选路"; color: Theme.text }
+        Picker {
+            visible: !abyssBoard.page.old
+            objectName: "live-route"
+            readonly property var plans: abyssBoard.page.app.routes.plans
+            readonly property var segment: Math.min(2, Math.floor(Math.max(0, abyssBoard.floor - 1)/10))
+            readonly property string activeName: abyssBoard.page.run.routeNames?.[segment] || "按分段设置"
+            model: ["自动 · " + activeName].concat(plans.map(p => p.name))
+            currentIndex: plans.findIndex(p => p.id === abyssBoard.page.run.routeOverride) + 1
+            Layout.fillWidth: true; Layout.preferredWidth: 142
+            onActivated: i => abyssBoard.page.app.changeRoute("live", {id: i ? plans[i-1].id : ""})
+        }
     }
-    ActivityPanel {
-        visible: abyssBoard.showRecord
-        page: abyssBoard.page
+    FoldCard {
+        id: mapCard
+        app: abyssBoard.page.app
+        foldable: abyssBoard.page.monitor; tag: "map"; label: "地图路线"
+        expandedHeight: abyssBoard.page.monitor ? (abyssBoard.page.showPreview ? Math.max(340, width*9/16+42) : 300)
+                          : abyssBoard.graphAvailable ? 248 : 178
         Layout.fillWidth: true
-        Layout.preferredHeight: abyssBoard.small ? 40 : 46
+        onFoldedChanged: if (folded && abyssBoard.page) abyssBoard.page.preview = false
+        RoutePanel { board: abyssBoard; anchors.fill: parent }
+    }
+    readonly property bool graphAvailable: !!chart.nodes
+    DecisionStrip { board: abyssBoard; visible: abyssBoard.showRecord && !!abyssBoard.report.decision; Layout.fillWidth: true }
+    HarvestCard { board: abyssBoard; visible: abyssBoard.page.monitor && !abyssBoard.page.old; Layout.fillWidth: true }
+    RowLayout {
+        visible: abyssBoard.page.monitor
+        spacing: abyssBoard.page.gutter; Layout.fillWidth: true
+        FoldCard {
+            app: abyssBoard.page.app
+            label: "战斗状态"; tag: "battle"; expandedHeight: 148
+            Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.alignment: Qt.AlignTop
+            BattleCard { board: abyssBoard; anchors.fill: parent }
+        }
+        FoldCard {
+            app: abyssBoard.page.app
+            label: "代码与结算"; tag: "codes"; expandedHeight: 148
+            Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.alignment: Qt.AlignTop
+            LootCard { board: abyssBoard; anchors.fill: parent }
+        }
+    }
+    FoldCard {
+        app: abyssBoard.page.app
+        visible: abyssBoard.showRecord
+        Layout.fillWidth: true; label: "执行日志"; tag: "logs"; expandedHeight: abyssBoard.page.live ? 150 : 54
+        ActivityPanel { anchors.fill: parent; page: abyssBoard.page }
     }
 }

@@ -10,16 +10,15 @@ import unicodedata
 from dataclasses import dataclass, field
 from itertools import combinations
 
+from .routes import SAFE, WEIGHTS
+
 # 四色（游戏内组名：インパクト/ラッシュ/セーフ/リスク）
 COLORS = ("impact", "rush", "safe", "risk")
 
 FINAL_FLOOR = 30
 GOLD_BAG_PRICE = 300
 MIN_BAG_PRICE = 30
-# 宝箱在 _value 中有钥匙时给 9 分。没钥匙时实测要扣 80% 血或加 90 侵蚀，
-# 同等路线下优先可退出或低代价的事件。是否绕开精英仍是整段路线的第一优先级。
-ROOM_WEIGHTS = {"elite": 0, "event": 1, "battle": 6, "treasure": 0,
-                "shop": 2, "boss": 12, "heal": 5}
+ROOM_WEIGHTS = dict(WEIGHTS, boss=12)
 
 
 # 按楼层依次记录的房型。相同房型的房间先按各自的道路展开，不能跨列串路。
@@ -57,6 +56,9 @@ class AbyssLedger:
     slots: int | None = None  # 游戏中 N/M 的 N，不等于总等级
     fallen: int = 0            # 最近战斗仍倒下的角色，跨层保留，休憩或支援复活后更新
 
+    route_plan: dict = field(default_factory=lambda: dict(SAFE, weights=WEIGHTS.copy()))
+    elite_floors: set[int] = field(default_factory=set)
+
     def total_codes(self) -> int:
         if self.slots is not None:
             return self.slots
@@ -92,18 +94,31 @@ class AbyssLedger:
         return self.quota.get(color, 0) - self.buffs.get(color, 0)
 
 
-def _value(kind: str, coins: int, keys: int, hurt: bool) -> int:
-    if kind == "shop" and coins >= GOLD_BAG_PRICE:
-        return 10
-    if kind == "treasure" and keys > 0:
-        return 9
+def _value(kind, coins, keys, hurt, plan=SAFE):
+    weights = plan["weights"]
+    if kind == "shop" and plan["coins"] and coins >= GOLD_BAG_PRICE:
+        return weights["gold"]
+    if kind == "treasure" and plan["keys"] and keys > 0:
+        return weights["keyed"]
     if kind == "heal" and hurt:
-        return 8
-    return ROOM_WEIGHTS.get(kind, -1)
+        return weights["hurt"]
+    return weights.get(kind, ROOM_WEIGHTS.get(kind, -1))
 
 
 def room_value(c: Candidate, led: AbyssLedger) -> int:
-    return _value(c.type, led.coins, led.keys, bool(led.hp_lost_pct or led.fallen))
+    return _value(c.type, led.coins, led.keys, bool(led.hp_lost_pct or led.fallen), led.route_plan)
+
+
+def _priority(route, led, floor):
+    plan = led.route_plan
+    past = {n for n in led.elite_floors if floor // 10 * 10 < n <= floor}
+    upcoming = {i for i, k in enumerate(route, floor + 1) if k == "elite"}
+    count = len(upcoming)
+    mode = "avoid" if led.fallen and plan["retreat"] else plan["mode"]
+    excess = max(0, count - max(0, plan["limit"] - len(past))) if plan["limit"] else 0
+    pairs = sum(n - 1 in past or n - 1 in upcoming for n in upcoming) if plan["consecutive"] else 0
+    revive = bool(led.fallen and plan["revive"] and route and route[0] == "heal")
+    return (-count if mode == "avoid" else 0, revive, -excess, -pairs, count if mode == "most" else 0)
 
 
 def _complete(route: Route, floor: int) -> bool:
@@ -112,7 +127,8 @@ def _complete(route: Route, floor: int) -> bool:
 
 
 def _route_rank(route: Route, led: AbyssLedger, floor: int) -> tuple:
-    """先比较整段必经的精英数。普通战斗作为基准，按路线消耗钥匙和金袋预算。"""
+    """整段比较风险与偏好。相对普通战斗计分，沿途扣除钥匙和金袋预算。"""
+    plan = led.route_plan
     keys, coins, hurt = led.keys, led.coins, bool(led.hp_lost_pct or led.fallen)
     score = 0
     last_shop, gold = None, False
@@ -120,7 +136,7 @@ def _route_rank(route: Route, led: AbyssLedger, floor: int) -> tuple:
     for i, kind in enumerate(route, floor + 1):
         if kind == "boss":
             break  # 每条完整路径的终点相同
-        score += _value(kind, coins, keys, hurt) - ROOM_WEIGHTS["battle"]
+        score += _value(kind, coins, keys, hurt, plan) - plan["weights"]["battle"]
         if kind == "treasure" and keys:
             keys -= 1
         elif kind == "shop":
@@ -132,17 +148,16 @@ def _route_rank(route: Route, led: AbyssLedger, floor: int) -> tuple:
             fought = False
         elif kind in ("battle", "elite", "heal"):
             hurt = False
-            fought = fought or kind == "battle"
+            fought = fought or kind in ("battle", "elite")
 
-    if last_shop and floor < led.target_floor <= floor + 10:
+    if plan["last"] and last_shop and floor < led.target_floor <= floor + 10:
         # 最后一段只奖一次购物机会。同等风险下更靠近归还层的店能花掉更多战利金。
-        # 相对普通战斗，普通末店值 6~9 分，金袋末店值 10~13 分。
-        # 每多绕一个事件损失 5 分，不能为了花零钱连绕两个事件。
-        score += (6 if gold else 10) + max(0, 4 - (led.target_floor - last_shop))
-    return -route.count("elite"), score, -route.count("event")
+        # 金袋已有基础加分，普通末店额外奖励一次花完余款的机会。
+        score += (6 if gold and plan["coins"] else 10) + max(0, 4 - (led.target_floor - last_shop))
+    return _priority(route, led, floor), score, -route.count("event")
 
 
-def plan_route(candidates: list[Candidate], led: AbyssLedger) -> tuple[Candidate, Route]:
+def ranked_routes(candidates: list[Candidate], led: AbyssLedger):
     """每次进房前用最新 HUD 重算。看不到 Boss 时只用已知出口，不把断路当捷径。"""
     if not candidates:
         raise ValueError("没有候选房间")
@@ -156,21 +171,46 @@ def plan_route(candidates: list[Candidate], led: AbyssLedger) -> tuple[Candidate
         else:
             exits = c.exits or tuple(r[1] for r in routes if len(r) > 1)
             forced = bool(exits) and all(kind == "elite" for kind in exits)
+            seek = led.route_plan["mode"] == "most" and not (led.fallen and led.route_plan["retreat"])
+            if seek and "elite" in exits and not (led.route_plan["limit"] or led.route_plan["consecutive"]):
+                forced = True
             route = (c.type, "elite") if forced else (c.type,)
             points = room_value(c, led)
+            if forced and led.route_plan["mode"] == "score":
+                points += led.route_plan["weights"]["elite"] - led.route_plan["weights"]["battle"]
             near_end = 1 < led.target_floor - led.floor <= 4
             can_shop = led.coins >= (MIN_BAG_PRICE if near_end else GOLD_BAG_PRICE)
-            if c.type == "shop" and can_shop and near_end:
+            if led.route_plan["last"] and c.type == "shop" and can_shop and near_end:
                 points += 10
-            elif ("shop" in exits and can_shop) or ("treasure" in exits and led.keys):
+            elif (("shop" in exits and can_shop and led.route_plan["coins"])
+                  or ("treasure" in exits and led.keys and led.route_plan["keys"])):
                 points += 1
-            value = (-route.count("elite"), points - ROOM_WEIGHTS["battle"], -route.count("event"))
-        # 倒下的角色会带到下一场。同样能避开精英时，先到回复房复活。
-        revive = bool(led.fallen and c.type == "heal")
-        return (value[0], revive, *value[1:], room_value(c, led), c.visible, -c.y), c, route
+            value = (_priority(route, led, led.floor), points - led.route_plan["weights"]["battle"],
+                     -route.count("event"))
+        return (*value, room_value(c, led), c.visible, -c.y), c, route
 
-    _, room, route = max(map(rank, candidates), key=lambda result: result[0])
-    return room, route
+    return sorted(map(rank, candidates), key=lambda result: result[0], reverse=True)
+
+
+def plan_route(candidates: list[Candidate], led: AbyssLedger) -> tuple[Candidate, Route]:
+    return ranked_routes(candidates, led)[0][1:]
+
+
+def decisions(candidates, led, *, ranked=None):
+    rows = ranked if ranked is not None else ranked_routes(candidates, led)
+    plan = led.route_plan
+    reasons = ["少打精英", "优先复活", "限制每段精英", "避免连战", "多打精英"]
+    reason = "仅有一条路"
+    if len(rows) > 1:
+        first, second = rows[0][0], rows[1][0]
+        reason = next((why for why, a, b in zip(reasons, first[0], second[0]) if a != b),
+                      "综合收益" if first[1] != second[1] else "同分择优")
+    if led.fallen and plan["retreat"]:
+        reason = "减员避险 · " + reason
+    return dict(name=plan["name"], key=plan["id"], floor=led.floor+1, reason=reason,
+                rows=[dict(id=c.node_id, route=list(r), complete=_complete(r, led.floor),
+                           score=value[1] + (len(r)-1 if _complete(r, led.floor) else 1)*plan["weights"]["battle"])
+                      for value, c, r in rows])
 
 
 def pick_room(candidates: list[Candidate], led: AbyssLedger) -> Candidate:
@@ -178,7 +218,7 @@ def pick_room(candidates: list[Candidate], led: AbyssLedger) -> Candidate:
 
 
 def spend_down(led: AbyssLedger, floor: int, routes: tuple[Route, ...]) -> bool:
-    """以正在购物的层为起点。最后一段的安全路线没有下一家店时，取消 300 币预留。"""
+    """以正在购物的层为起点。目标段按当前方案看不到下一家店时，取消 300 币预留。"""
     remaining = led.target_floor - floor
     if not 0 < remaining < 10:
         return False
@@ -387,8 +427,8 @@ def _can_use_event_key(led: AbyssLedger, routes: tuple[Route, ...]) -> bool:
     floor = led.floor + 1
     if not (0 < led.target_floor - floor < 10 and routes and all(_complete(r, floor) for r in routes)):
         return True
-    fewest = min(r.count("elite") for r in routes)
-    return any("treasure" in r and r.count("elite") == fewest for r in routes)
+    best = max(_priority(r, led, floor) for r in routes)
+    return any("treasure" in r and _priority(r, led, floor) == best for r in routes)
 
 
 def event_score(o: dict, led: AbyssLedger, *, routes: tuple[Route, ...] = ()) -> float:

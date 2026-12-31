@@ -7,9 +7,10 @@ from collections import deque
 from copy import deepcopy
 from datetime import datetime
 
-from . import abyss, runner, telemetry
+from . import abyss, harvest, runner, telemetry
 from .abyss_modes import AbyssMode
 from .device_bridge import BridgeDevice
+from .earnings import Earnings
 from .settings import Preferences, read_json, write_json
 
 TASK_NAMES = {t.id: t.name for t in runner.TASKS}
@@ -82,6 +83,7 @@ class RunEngine:
         self._device = None
         self._run = {}
         self._logs = deque(maxlen=1200)
+        self.earnings = Earnings(prefs.directory)
         self._history_file = prefs.directory / "run_history.json"
         self._history = [r for r in read_json(self._history_file, []) if _record_ok(r)][:30]
         self._revision = 0
@@ -135,6 +137,8 @@ class RunEngine:
         with self._lock:
             cfg = deepcopy(self.prefs.abyss[mode.value])
             mode.validate(cfg.get("start_floor", 1), cfg["target"])
+            if mode is AbyssMode.REFRESH:
+                cfg["routes"] = self.prefs.routes.snapshot(cfg["difficulty"])
             self._launch(mode.value, mode.label, [mode.task_id], self.prefs.resolve_strategy(cfg["battle_strategy"]),
                          self._abyss, (mode, cfg), cfg["target"])
 
@@ -154,6 +158,7 @@ class RunEngine:
             self._logs.clear()
             self._device = None
             self._strategy = strategy
+            self._route_override = None
             self._cancel = threading.Event()
             self._run = dict(id=str(time.time_ns()), owner=owner, title=title, ids=ids,
                              mode="daily" if owner == "daily" else "abyss",
@@ -190,6 +195,24 @@ class RunEngine:
                 self._run.update(strategy=choice.value, strategyLabel=choice.label)
                 self._log(f"切换战斗策略 · {choice.label}")
 
+    def change_route(self, op, data):
+        with self._lock:
+            if op != "live":
+                if (op == "delete" and self._run.get("running")
+                        and self._run.get("routeOverride") == data.get("id")):
+                    raise Busy("请先取消正在使用的临时选路方案")
+                return self.prefs.routes.change(op, data)
+            if not self._run.get("running") or self._run["owner"] != "refresh":
+                raise Busy("没有进行中的刷新版探索")
+            key = data["id"]
+            plan = self.prefs.routes.find(key)
+            if key and not plan:
+                raise ValueError("未找到选路方案")
+            self._route_override = deepcopy(plan)
+            self._run["routeOverride"] = key
+            self._revision += 1
+            return "ok"
+
     def _check_editable(self, key):
         if self._run.get("running") and self._run["strategy"] == key:
             raise Busy("这套策略正在运行，请先切换策略或等待任务结束")
@@ -215,7 +238,11 @@ class RunEngine:
 
     def _observe(self, event, data):
         with self._lock:
-            if telemetry.update(self._run["view"], event, data):
+            view = self._run["view"]
+            if (event == "items" and data.get("source") == "reward" and not view.get("room")
+                    and self._history):
+                harvest.resume_names(self._history[0], data)
+            if telemetry.update(view, event, data):
                 self._revision += 1
 
     def _execute(self, work, args):
@@ -246,6 +273,10 @@ class RunEngine:
                      duration=round(time.monotonic() - start))
             record = dict(r, logs=list(self._logs)[-200:])
             self._history = [record, *self._history[:29]]
+            try:
+                self.earnings.append(record)
+            except (OSError, TypeError, ValueError, KeyError) as exc:
+                self._log(f"保存收益统计失败 · {exc}")
             try:
                 write_json(self._history_file, self._history)
             except OSError as exc:
@@ -288,10 +319,19 @@ class RunEngine:
         quota = {k: v for k, v in cfg["quota"].items() if v}
         ledger = abyss.prepare_run(device, mode, cfg.get("start_floor", 1), cfg["target"],
                                    quota, cfg["carry_cap"], log=log, difficulty=cfg.get("difficulty", 1))
+        with self._lock:
+            self._run.update(difficulty=cfg.get("difficulty", 0), startFloor=ledger.floor,
+                             routeNames=[row["name"] for row in cfg.get("routes", [])])
+
+        def route_for(floor):
+            with self._lock:
+                return self._route_override or cfg["routes"][min(2, floor // 10)]
+
         log(f"战斗策略 · {strategy().label}")
         brain = optional_brain(cfg["provider"], cfg["allow_rescue"], mode.task_id, log)
         outcome = abyss.run_to_floor(device, ledger, brain=brain, log=log,
                                      max_rooms=cfg["max_rooms"], battle_strategy=strategy,
+                                     route_for=route_for if mode is AbyssMode.REFRESH else None,
                                      settle_mode="takeover" if cfg["settle_mode"] else "settle")
         with self._lock:
             self._run["ledger"] = ledger_view(mode, ledger)

@@ -9,7 +9,7 @@ Item {
     readonly property var visited: chart.visited || []
     readonly property var forecast: chart.plan || []
     readonly property int current: visited.length ? visited[visited.length - 1] : -1
-    readonly property int size: Math.round(Math.min(33, (field.height - 8) / 5, width / 14))
+    readonly property int size: Math.round(Math.min(width > 600 ? 41 : 33, (field.height - 8) / 5, width / 14))
     readonly property int edge: Math.max(19, Math.round(width * 0.05))
     readonly property var pictures: ({
         battle: "adventure_intercept", elite: "elite", boss: "classic", shop: "shop",

@@ -22,6 +22,10 @@ def observe(callback):
         _sink.reset(token)
 
 
+def observing():
+    return _sink.get() is not None
+
+
 def publish(event, **data):
     callback = _sink.get()
     if callback is not None:
@@ -105,6 +109,9 @@ def reward_grid(tree, source):
                     score = int(text)
             if area not in path or not re.search(r"/Thumbnail_ContentAll[^/]*/RootUI/Fade/[^/]+$", path):
                 continue
+            if n["name"] == "EquipmentNether" and n.get("screen") and not any(
+                    on and x["name"] == "Button" for x, on in walk(n)):
+                continue
             if n["name"] in ("Equipment", "EquipmentNether"):
                 # 结算有时能看到 L / C / E 等装备标记。只复述游戏给的字母。
                 tag = next((x["name"].split("_")[-1] for x, on in walk(n)
@@ -117,10 +124,48 @@ def reward_grid(tree, source):
 
 def update(view, event, data):
     """仅在 RunEngine 持锁时写入。历史和界面共享同一份有界、可序列化的摘要。"""
-    if event in ("purchase", "debuff", "grid") and data.get("source") != "returned":
+    if event in ("purchase", "debuff", "grid", "items") and data.get("source") != "returned":
         # 普通进房时账本仍在上一层。接手已打开的房间时 HUD 层数已经更新。
         data = dict(data, floor=max(data["floor"], view.get("room", {}).get("floor", 0)))
-    if event == "map":
+    if event == "balance":
+        if not view.get("rooms") or data.get("floor") != view["rooms"][-1]["floor"]:
+            return False
+        room = view["rooms"][-1]
+        if "coins" not in room or "coins" not in data:
+            return False
+        if "coinDelta" in room:
+            return False
+        room["coinDelta"] = data["coins"] - room["coins"]
+        room["keyDelta"] = data.get("keys", room["keys"]) - room["keys"]
+        if room["kind"] == "treasure" or (room["kind"] == "event" and not view.get("choice")):
+            # 货币与可带回物品共用 Item 格。以本层实际余额差做二次核对。
+            for amount in (room["coinDelta"], room["keyDelta"]):
+                if amount <= 0:
+                    continue
+                for i in view.get("items", []):
+                    if i["floor"] == room["floor"] and i["name"] == "道具" and i["count"] == amount:
+                        view["items"].remove(i)
+                        break
+    elif event == "event_choice":
+        view["choice"] = data
+        view["round"] = view.get("round", 0) + 1
+    elif event == "items":
+        room = view.get("room", {})
+        source = room.get("kind", data.get("origin", "unknown"))
+        rows = view.setdefault("items", [])
+        key = f'{data["floor"]}:{data["source"]}:{view.get("round", 0)}'
+        entries = list(data["entries"])
+        if source == "event" and data["source"] == "reward":
+            for amount in view.get("choice", {}).values():
+                for entry in entries:
+                    if not entry["bag"] and entry["count"] == amount:
+                        entries.remove(entry)
+                        break
+        if key in view.setdefault("awardPages", []):
+            return False
+        view["awardPages"].append(key)
+        rows.extend(dict(x, floor=data["floor"], source=source) for x in entries)
+    elif event == "map":
         floor = data["floor"]
         nodes = map_nodes(data["data"], floor)
         if not nodes:
@@ -133,12 +178,21 @@ def update(view, event, data):
         past = [dict(n, available=False) for n in chart["nodes"] if n["floor"] <= floor]
         chart.update(nodes=past + nodes, plan=[])
     elif event == "plan":
+        if data.get("decision"):
+            view["decision"] = data["decision"]
+            log = view.setdefault("decisions", [])
+            if log and log[-1]["floor"] == data["decision"]["floor"]:
+                log.pop()
+            log.append(data["decision"])
         if not view.get("charts"):
             return False
         chart = view["charts"][-1]
         chart["plan"] = projected(chart["nodes"], data["id"], data["route"])
     elif event == "entered":
+        view.pop("choice", None)
+        view.pop("round", None)
         view["room"] = data
+        view.setdefault("rooms", []).append(dict(data, route=view.get("decision", {}).get("name", "")))
         if view.get("charts"):
             chart = view["charts"][-1]
             if data["id"] is not None and data["id"] not in chart["visited"]:
@@ -156,12 +210,22 @@ def update(view, event, data):
         view["casts"] = view.get("casts", 0) + max(0, data["casts"] - previous)
         view["battle"] = data
     elif event == "battle_end":
+        if view.get("rooms") and "seconds" in data:
+            view["rooms"][-1]["seconds"] = data["seconds"]
         battle = view.setdefault("battle", {})
         view["casts"] = view.get("casts", 0) + max(0, data["casts"] - battle.get("casts", 0))
         battle.update(active=False, casts=data["casts"])
     elif event == "sent":
         view["sent"] = view.get("sent", 0) + data["count"]
+        from .harvest import mark_sent
+        matched = mark_sent(view, data.get("entries", ()))
+        view["pendingSend"] = view.get("pendingSend", False) or matched < data["count"]
     elif event in ("purchase", "debuff"):
+        if event == "purchase":
+            from .harvest import purchase
+            entry = purchase(data)
+            if entry:
+                view.setdefault("items", []).append(entry)
         view.setdefault("loot", []).append(dict(source=event, **data))
     elif event == "grid":
         source, floor = data["source"], data["floor"]

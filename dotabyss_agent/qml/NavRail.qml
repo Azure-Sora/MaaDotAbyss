@@ -110,7 +110,7 @@ Rectangle {
         NavItem { id: daily; key: "daily"; text: "清日常" }
         NavItem { key: "abyss"; text: "深渊探索" }
         Section { text: "工具"; Layout.topMargin: rail.shell.compact ? 13 : 22 }
-        NavItem { key: "strategies"; text: "战斗策略" }
+        NavItem { key: "strategies"; text: "策略管理" }
         NavItem { id: history; key: "history"; text: "运行记录" }
         NavItem { key: "settings"; text: "设置" }
     }

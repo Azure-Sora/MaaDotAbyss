@@ -611,10 +611,11 @@ def play_battle(device, battle_strategy: StrategySource = BattleStrategy.AUTO, *
     controller = BattleController(reserve_for_shield=reserve_for_shield, allow_revive=allow_revive,
                                   room="intercept" if battle_scene == "DisasterBattle" else room)
     last_fallen = None
+    battle_started = progress_at
     publish("battle_start")
 
     def finished():
-        publish("battle_end", casts=controller.count)
+        publish("battle_end", casts=controller.count, seconds=round(time.monotonic()-battle_started, 1))
         return controller.count
 
     while time.monotonic() - progress_at < timeout:

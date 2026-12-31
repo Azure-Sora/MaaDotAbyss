@@ -14,6 +14,7 @@ ColumnLayout {
     readonly property bool small: shell.narrow || shell.compact
     readonly property int pad: small ? 12 : 16
     objectName: "strategies"
+    property bool routing: false
     spacing: 0
 
     function clone(data) { return JSON.parse(JSON.stringify(data)) }
@@ -38,22 +39,32 @@ ColumnLayout {
 
     PageHeading {
         shell: page.shell
-        title: "战斗策略"
-        subtitle: "水晶在游戏内装备，助手在释放前核对"
+        title: "策略管理"
+        subtitle: page.routing ? "刷新版深渊  ·  路线规划与风险保护" : "水晶在游戏内装备，助手在释放前核对"
+        Segment {
+            items: ["战斗策略", "选路策略"]; cellWidth: 92; index: page.routing ? 1 : 0
+            objectName: "strategy-tab"
+            onSelected: i => page.routing = !!i
+        }
         AppButton {
             objectName: "new-strategy"
             text: "新建策略"; glyph: "plus"; kind: "primary"
-            enabled: !page.app.strategyError
-            onClicked: page.create()
+            enabled: page.routing ? !page.app.routes.error : !page.app.strategyError
+            onClicked: page.routing ? routeLibrary.create() : page.create()
         }
     }
+    RouteLibrary {
+        id: routeLibrary; app: page.app; visible: page.routing
+        Layout.fillHeight: true; Layout.fillWidth: true
+    }
     LabelText {
-        visible: text.length > 0
+        visible: !page.routing && text.length > 0
         text: page.app.strategyError; color: Theme.red; font.pixelSize: 13
         Layout.fillWidth: true; Layout.bottomMargin: 8
         wrapMode: Text.Wrap
     }
     RowLayout {
+        visible: !page.routing
         Layout.fillHeight: true; Layout.fillWidth: true
         spacing: page.small ? 10 : 16
         Panel {

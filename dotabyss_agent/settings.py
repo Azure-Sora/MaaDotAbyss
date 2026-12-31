@@ -86,6 +86,8 @@ def abyss_settings(mode: AbyssMode, data: dict) -> dict:
 
 class Preferences:
     def __init__(self, directory: Path = LOCAL_DIR):
+        from .routes import RouteBook
+        self.routes = RouteBook(directory)
         self.directory = directory
         self.plan_file = directory / "battle_strategies.json"
         self.plans: dict[str, Plan] = {}

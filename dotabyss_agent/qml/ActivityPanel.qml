@@ -15,7 +15,7 @@ Panel {
     ColumnLayout {
         anchors.fill: parent
         anchors.leftMargin: activity.margin
-        anchors.rightMargin: activity.margin - 5
+        anchors.rightMargin: activity.page.key === "daily" ? activity.margin - 5 : 36
         anchors.topMargin: activity.thin ? 0 : 7
         anchors.bottomMargin: activity.thin ? 0 : 10
         spacing: 2

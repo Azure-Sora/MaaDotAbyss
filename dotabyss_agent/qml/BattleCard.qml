@@ -31,6 +31,7 @@ Panel {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: card.small ? 11 : 14
+        anchors.rightMargin: 34
         spacing: 4
         RowLayout {
             Layout.fillWidth: true

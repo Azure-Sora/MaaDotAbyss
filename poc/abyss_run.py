@@ -32,6 +32,7 @@ def parse_args(argv=None, *, event_probe=False):
     if not event_probe:
         ap.add_argument("--battle-strategy", default="auto",
                         help="填写 auto、collapse 或自定义策略名称")
+        ap.add_argument("--route", help="刷新版全程选路方案名或 safe、balanced、elite，省略则按难度分段")
         ap.add_argument("--takeover", action="store_true", help="到目标层后停在续行页")
     args = ap.parse_args(argv)
     if event_probe and args.action == "continue" and not args.title:
@@ -40,6 +41,8 @@ def parse_args(argv=None, *, event_probe=False):
         ap.error("--allow-rescue 需要 --provider")
     args.mode = AbyssMode(args.mode)
     classic = args.mode is AbyssMode.CLASSIC
+    if classic and getattr(args, "route", None) is not None:
+        ap.error("--route 只适用于刷新版")
     if classic and args.difficulty is not None:
         ap.error("--difficulty 只适用于刷新版")
     if args.difficulty is None:
@@ -67,7 +70,17 @@ def parse_args(argv=None, *, event_probe=False):
 def main():
     args = parse_args()
     try:
-        strategy = Preferences().resolve_strategy(args.battle_strategy)
+        prefs = Preferences()
+        strategy = prefs.resolve_strategy(args.battle_strategy)
+        routes = None
+        if args.mode is AbyssMode.REFRESH:
+            routes = prefs.routes.snapshot(args.difficulty)
+            if args.route is not None:
+                chosen = prefs.routes.find(args.route) or next(
+                    (row for row in prefs.routes.rows if row["name"] == args.route), None)
+                if not chosen:
+                    raise ValueError(f"未找到选路方案 · {args.route}")
+                routes = [chosen] * 3
     except ValueError as exc:
         raise SystemExit(str(exc))
     brain = optional_brain(args.provider, args.allow_rescue, args.mode.task_id)
@@ -75,7 +88,7 @@ def main():
     led = prepare_run(d, args.mode, args.start_floor, args.target, args.quota, difficulty=args.difficulty)
     r = run_to_floor(d, led, brain=brain, max_rooms=args.max_rooms, log=print,
                      settle_mode="takeover" if args.takeover else "settle",
-                     battle_strategy=strategy)
+                     battle_strategy=strategy, route_for=(lambda floor: routes[min(2, floor // 10)]) if routes else None)
     print("run result:", r)
     if r["status"] == "settled":
         print(f"已在 {r['floor']} 层结算")

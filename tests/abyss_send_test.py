@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from abyss_refresh_test import Replay, a, button, frame, map_frame, node
+from dotabyss_agent import telemetry
 
 PREFIX = "/Engine/View/Canvas/Front/PopupService/NormalRoot/" + a._SEND_POPUP + "/Anim/Contnet/"
 SEND = PREFIX + "ItemList/Popup_ButtonSet2/Button_Confirm"
@@ -47,7 +48,13 @@ class SendTests(unittest.TestCase):
 
     def test_full_in_display_order(self):
         dev = BoxDevice(box(), box(selected=(0,)), box(selected=(0, 1)), box(selected=(0, 1, 2)), map_frame(10))
-        a._send_items(dev, lambda *_: None)
+        choices = a._read_send_box(dev.steps[0]).choices
+        cells = [(key, {"mark": i}) for i, key in enumerate(choices)]
+        events = []
+        with patch.object(a.harvest, "read_cells", return_value=cells), telemetry.observe(
+                lambda kind, data: events.append((kind, data))):
+            a._send_items(dev, lambda *_: None)
+        self.assertEqual(events, [("sent", dict(count=3, entries=[{"mark": i} for i in range(3)]))])
         self.assertEqual(dev.clicks, [(304, 390), (436, 390), (568, 390), SEND])
 
     def test_partial_and_empty(self):
