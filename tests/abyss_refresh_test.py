@@ -71,6 +71,37 @@ def difficulty_page(selected, levels=(1, 2), locked=False, popup=False):
                  scene="PartyNether")
 
 
+def replacement_frame(old="护盾", stage="list", *, new="减速", hap=True, slots="3/3", pair=None):
+    def title(name, negative=False):
+        return node("AbyssCodeName", node("Text_Hap" if negative else "Text", text=name))
+
+    def held(name, x, level=0, negative=False):
+        target = button("/CellView(Clone)/AbyssCode/Waiting/Button")
+        target["screen"] = [x, 260, x + 180, 440]
+        return node("AbyssCode", title(name, negative), target,
+                    node("AbyssCodeLv", *(node("On") for _ in range(level))))
+
+    cards = node("Popup_AbyssCodeSelect(Clone)", button("/ButtonSet/Button_Confirm"), *(
+        node(f"Code_{i}", button(f"/Code_{i}/AbyssCode_{i}"), title(name, True),
+             node("TextArea", node("Text", text="敌方防御力上升")), node("PowerUP", node("Value", text="0")))
+        for i, name in enumerate([new, "扭曲", "抗性"], 1)))
+    if stage == "cards":
+        return frame(cards)
+    layout = node("Layout_CodeReplace", node("ReplaceDetail_Before", title(old)),
+                  node("ReplaceDetail_After", title(new, hap)), button(a._REPLACE_BUTTON),
+                  node("Text", text="请选择要替换的深渊代码", active=False))
+    popups = [cards, node("Popup_NetherAbyssCodeList(Clone)", layout,
+              node("Amount_AbyssCode", node("Text", text=slots)), node("Tab3", node("Selected_Tab")),
+              node("CellView(Clone)", held("护盾", 430, 2), held("轻甲", 630), held("旧负面", 830, negative=True)))]
+    labels = title(pair or old), title(new, hap)
+    if stage == "confirm":
+        popups.append(node(a._REPLACE_CONFIRM, *labels, button(a._REPLACE_OK)))
+    if stage == "result":
+        popups.append(node(a._REPLACED, *labels, node("Text2", text="セーフコード系統減少、ラッシュコード系統上昇"),
+                           button(f"/{a._REPLACED}/Box/Parent/FullScreenCloseButton")))
+    return frame(*popups)
+
+
 class RefreshTests(unittest.TestCase):
     def setUp(self):
         clock = patch.object(a, "time").start()
@@ -443,6 +474,79 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(dev.clicks[0], "/Code_2/AbyssCode_2")
         self.assertEqual((self.led.total_codes(), self.led.buffs["safe"]), (1, 3))
         self.assertFalse(self.led.grant_ack_pending)
+
+    def test_forced_debuff_replaces_lower_level_and_closes_result(self):
+        cards = replacement_frame(stage="cards")
+        dev = Replay(cards, cards, replacement_frame(), replacement_frame("轻甲"),
+                     replacement_frame("轻甲", "confirm"), replacement_frame("轻甲", "result"), map_frame(27))
+
+        def select(x, y):
+            self.assertEqual((x, y), (720, 350))
+            dev.steps.pop(0)
+            return "/CellView(Clone)/AbyssCode/Waiting/Button"
+
+        dev.click_ui = select
+        with patch.dict(a.CODE_COLORS, dict.fromkeys(["减速", "扭曲", "抗性"], "rush")), \
+                patch.object(a, "pick_debuff", return_value=0):
+            a._result_step(dev, self.led, None, self.log)
+            a._result_step(dev, self.led, None, self.log)
+        self.assertEqual(dev.clicks, ["/Code_1/AbyssCode_1", "/ButtonSet/Button_Confirm",
+                                     a._REPLACE_BUTTON, a._REPLACE_OK,
+                                     f"/{a._REPLACED}/Box/Parent/FullScreenCloseButton"])
+        self.assertEqual(self.led.levels, {"护盾": 2, "旧负面": 1, "减速": 1})
+        self.assertEqual(self.led.buffs, {"safe": 3, "rush": 1})
+        self.assertEqual(self.led.total_codes(), 3)
+        self.assertIsNone(self.led.grant_ack_pending)
+
+    def test_resume_replacement_confirmation_checks_pair(self):
+        dev = Replay(replacement_frame(stage="confirm"), replacement_frame(stage="result"))
+        a._result_step(dev, self.led, None, self.log)
+        self.assertEqual(dev.clicks, [a._REPLACE_OK])
+        self.assertEqual(self.led.total_codes(), 3)
+        self.assertEqual(self.led.buffs["rush"], 1)
+
+    def test_resume_empty_tab_and_recover_inventory(self):
+        start = map_frame(27, 115, unlocked=False)
+        empty = node("Popup_NetherAbyssCodeList(Clone)",
+                     node("Amount_AbyssCode", node("Text", text="3/3")),
+                     node("Layout_CodeReplace", node("ReplaceDetail_After",
+                          node("AbyssCodeName", node("Text_Hap", text="减速"))),
+                          node("Text", text="请选择要替换的深渊代码")),
+                     node("Tab1", node("Selected_Tab")),
+                     button(a._CODE_LIST + "CodeList/Right/Tab/Tab2/Button_Tab"))
+        start["canvases"][1]["children"].append(empty)
+        steps = [replacement_frame("轻甲", stage) for stage in ("list", "confirm", "result")]
+        for t in steps:
+            for n, on in a._walk_active(a._inventory_popup(t)):
+                if n["name"] == "Tab3":
+                    n["name"] = "Tab2"
+        dev = Replay(start, *steps, map_frame(27, 115))
+        with patch.object(a, "restore_held_codes") as restore:
+            led = a.prepare_run(dev, a.AbyssMode.REFRESH, 1, 30, {}, log=self.log)
+            restore.assert_called_once()
+        self.assertEqual(led.total_codes(), 3)
+        self.assertEqual(led.buffs, {"impact": 0, "rush": 4})
+        self.assertTrue(dev.clicks[0].endswith("/Tab2/Button_Tab"))
+        self.assertEqual(dev.clicks[1:3], [a._REPLACE_BUTTON, a._REPLACE_OK])
+        self.assertEqual(len(dev.clicks), 4)
+
+    def test_replacement_refuses_unverified_pages(self):
+        covered = replacement_frame()
+        covered["canvases"][-1]["children"].append(node("Popup_Confirm_Insurance(Clone)"))
+        for t in (covered, replacement_frame(hap=False), replacement_frame(slots="2/3"),
+                  replacement_frame(stage="confirm", pair="其他"), replacement_frame("旧负面", "confirm")):
+            dev = Replay(t)
+            with self.assertRaises(a.AbyssStop):
+                a._result_step(dev, self.led, None, self.log)
+            self.assertFalse(dev.clicks)
+            self.assertFalse(self.led.levels)
+
+    def test_replacement_never_accounts_unverified_result(self):
+        dev = Replay(replacement_frame(stage="confirm"), replacement_frame(stage="result", pair="其他"))
+        with self.assertRaisesRegex(a.AbyssStop, "核对替换结果"):
+            a._result_step(dev, self.led, None, self.log)
+        self.assertEqual(dev.clicks, [a._REPLACE_OK])
+        self.assertFalse(self.led.levels)
 
     def test_inventory(self):
         t = frame(node("Popup_NetherAbyssCodeList(Clone)",

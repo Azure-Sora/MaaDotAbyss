@@ -186,9 +186,13 @@ def _scene(device) -> str:
 
 
 def _code_popup_present(tree) -> bool:
-    """深渊代码三选一弹窗是否在场（elite/boss 常规掉落 + 战斗房稀有掉落同构）。"""
-    return any(on and n["name"].startswith("Popup_AbyssCodeSelect")
-               for n, on in _walk_active_tree(tree))
+    """三选一或满码替换页在场时，不能穿透去点底层结算按钮。"""
+    for n, on in _walk_active_tree(tree):
+        if on and n["name"].startswith("Popup_AbyssCodeSelect"):
+            return True
+        if on and n["name"] == "Popup_NetherAbyssCodeList(Clone)" and _replacement_layout(tree):
+            return True
+    return False
 
 
 def resolve_battle(device, led: Ledger, brain, log=print, timeout: float = 300.0, *,
@@ -278,6 +282,9 @@ def _wait_popup_gone(device, timeout: float, previous) -> bool:
     while time.monotonic() < deadline:
         time.sleep(0.25)
         tree = device.ui_tree(max_nodes=30000)
+        if _replacement_layout(tree) and any(on and n["name"] == "Text_Hap"
+                                             for n, on in _walk_active(previous)):
+            return True  # 三选一仍留在替换页底下，不再补点
         _check_code_replacement(tree)
         if not _code_popup_present(tree):
             return True
@@ -287,9 +294,9 @@ def _wait_popup_gone(device, timeout: float, previous) -> bool:
     return False
 
 
-def _settle_after_popup(device) -> None:
+def _settle_after_popup(device) -> dict:
     """下一张卡或确认页可能延迟挂出，等待目标状态稳定。"""
-    _ready_tree(device, _result_state, "代码弹窗退场", quiet=0.6)
+    return _ready_tree(device, _result_state, "代码弹窗退场", quiet=0.6)
 
 
 def _ray_click_popup_btn(device, popup, suffix: str, log=print) -> bool:
@@ -315,26 +322,23 @@ def _ray_click_popup_btn(device, popup, suffix: str, log=print) -> bool:
     return False
 
 
-def _close_out_popup(device, popup, log=print) -> None:
-    """確認/キャンセル点完后的退场核验：弹窗必须真从树上消失。
+def _close_out_popup(device, popup, log=print) -> dict:
+    """核验选卡退场或进入强制替换页，返回稳定后的界面。
     不退先射线补点 確定（Invoke 不走交互事件层，个别状态只认射线），再不退试
     キャンセル；两条路都关不掉 = 僵尸弹窗（2026-09-02 实测定性，见
     ZOMBIE_POPUP_MSG）——输入已被全屏卡片锁死，继续任何点击都无效甚至更乱，
     立刻抛错止损等人工重启。"""
     if _wait_popup_gone(device, 6.0, popup):
-        _settle_after_popup(device)
-        return
+        return _settle_after_popup(device)
     log("  確定后弹窗未退场，射线补点 確定")
     _ray_click_popup_btn(device, popup, "ButtonSet/Button_Confirm", log=log)
     if _wait_popup_gone(device, 5.0, popup):
-        _settle_after_popup(device)
-        return
+        return _settle_after_popup(device)
     if any(on and n["name"] == "Text_Hap" for n, on in _walk_active(popup)):
         raise AbyssStop("侵蚀选择未关闭，请人工检查")
     _ray_click_popup_btn(device, popup, "ButtonSet/Button_Cancel", log=log)
     if _wait_popup_gone(device, 4.0, popup):
-        _settle_after_popup(device)
-        return
+        return _settle_after_popup(device)
     raise RuntimeError(ZOMBIE_POPUP_MSG)
 
 
@@ -350,7 +354,9 @@ def _overlay_popup_open(tree) -> bool:
 
 
 _TREASURE = "Popup_NetherTreasure(Clone)"
+_REPLACED = "Popup_FullScreen_AbyssCodeReplace(Clone)"
 _NETHER_RESULTS = {
+    _REPLACED: "深渊代码替换结果",
     "Popup_NetherRewards(Clone)": "深渊奖励",
     "Popup_HintBoxNetherEvent(Clone)": "事件结果",
     "Popup_FullScreen_AbyssCodeReceived(Clone)": "获得深渊代码",
@@ -662,10 +668,16 @@ def _result_step(device, led: Ledger, brain, log=print, tree: dict | None = None
         log(f"  关闭{label} → {close[-60:]}")
         if name != _TREASURE:  # 宝箱可能连续两页使用同一翻页键
             _ready_tree(device, lambda t: ready(t) == "changed", label + "退场", quiet=0)
+        if name == _REPLACED:
+            _ready_tree(device, lambda t: not _inventory_popup(t) and _result_state(t),
+                        "替换列表退场", timeout=10, quiet=.6)
         return True
     # 1) 深渊代码三选一弹窗（elite/boss 常规 + 战斗房稀有掉落同构）
     if _code_popup_present(tree):
-        _handle_code_popup(device, led, brain, log=log)
+        if _replacement_layout(tree):
+            _replace_debuff(device, led, tree, log)
+        else:
+            _handle_code_popup(device, led, brain, log=log)
         return True
     # 2) 无按钮浮层（確認して次へ/拿码确认页 アビスコードを獲得しました 等）——必须
     #    先于结算按钮：浮层挂着时底下 Button_Next 仍 interactable，Invoke 会穿透到
@@ -708,9 +720,13 @@ def _code_level(node):
     return max(count, int(any(x["name"] == "Label_LvUp" for x in active)))
 
 
-def _sync_slots(popup, led):
-    for n, path in _walk_path(popup):
-        if path.endswith("/Amount_AbyssCode/Text"):
+def _sync_slots(popup, led) -> bool:
+    for area, visible in _walk_active(popup):
+        if not visible or area["name"] != "Amount_AbyssCode":
+            continue
+        for n, active in _walk_active(area):
+            if not active or n["name"] != "Text":
+                continue
             m = re.fullmatch(r"(\d+)\s*/\s*(\d+)", (n.get("text") or "").strip())
             if m and 0 <= int(m[1]) <= int(m[2]) and int(m[2]) > 0:
                 total, led.carry_cap = map(int, m.groups())
@@ -718,7 +734,8 @@ def _sync_slots(popup, led):
                     led.held_extra = max(0, total - sum(led.buffs.values()))
                 else:
                     led.slots = total
-                return
+                return True
+    return False
 
 
 def _code_options(tree):
@@ -823,7 +840,12 @@ def _handle_code_popup(device, led: Ledger, brain, log=print) -> None:
     _ready_tree(device, lambda t: _button(t, confirm), "代码确认")
     device.click_by_path(confirm)
     color = o["color"] or "unknown"
-    _close_out_popup(device, popup, log=log)
+    settled = _close_out_popup(device, popup, log=log)
+    if _replacement_layout(settled):
+        if not debuff:
+            raise AbyssStop("普通代码进入替换页，未自动替换")
+        _replace_debuff(device, led, settled, log, expected=o)
+        return
     led.grant(o["name"], color, o["level"])
     led.grant_ack_pending = o["name"]
     if debuff:
@@ -1797,12 +1819,207 @@ def _inventory_popup(tree):
                  if on and n["name"] == "Popup_NetherAbyssCodeList(Clone)"), None)
 
 
+_REPLACE_CONFIRM = "Popup_AbyssCode_Replace(Clone)"
+_REPLACE_BUTTON = _CODE_LIST + "CodeList/Left/Box/LAnim/Layout_CodeReplace/Button_Replace"
+_REPLACE_OK = f"/{_REPLACE_CONFIRM}/Box/Contents/Popup_ButtonSet2/Button_Confirm"
+
+
+def _replacement_layout(tree):
+    popup = _inventory_popup(tree)
+    if popup:
+        return next((n for n, on in _walk_active(popup)
+                     if on and n["name"] == "Layout_CodeReplace"), None)
+
+
 def _check_code_replacement(tree):
     # 替换模式和持码列表共用弹窗，普通列表中也有这行隐藏的提示。
     popup = _inventory_popup(tree)
-    if popup and any(on and re.search(r"入れ替える対象|请选择要替换的深渊代码", _caption(n.get("text")))
-                     for n, on in _walk_active(popup)):
+    if popup and (_replacement_layout(tree) or any(
+            on and re.search(r"入れ替える対象|请选择要替换的深渊代码", _caption(n.get("text")))
+            for n, on in _walk_active(popup))):
         raise AbyssStop("持码已满，游戏要求替换代码，请先在游戏内选择要替换的代码")
+
+
+def _replacement_page(tree, confirming=False):
+    """读实际选中的新旧码。非空页默认选中第一张，此时「请选择」提示已隐藏。"""
+    popups = _front_popups(tree)
+    layout = _replacement_layout(tree)
+    if not layout or not popups:
+        return None
+    if confirming:
+        if len(popups) < 2 or popups[-1]["name"] != _REPLACE_CONFIRM:
+            return None
+        popups = popups[:-1]
+    if popups[-1] is not _inventory_popup(tree):
+        return None
+    parts = {n["name"]: n for n, on in _walk_active(layout) if on}
+    after = parts.get("ReplaceDetail_After")
+    if not after or len(_card_names(after)) != 1:
+        return None
+    name, = _card_names(after)
+    if not any(on and x["name"] == "Text_Hap" and x.get("text") == name
+               for x, on in _walk_active(after)):
+        raise AbyssStop("替换目标不是强制负面代码，未自动替换")
+    before = _card_names(parts["ReplaceDetail_Before"]) if "ReplaceDetail_Before" in parts else ()
+    tab = _inventory_tab(tree)
+    if tab and len(before) <= 1:
+        return name, before[0] if before else None, *tab
+
+
+def _replacement_cards(tree):
+    """多行 CellView 的按钮路径可能相同，只用可见卡片中心点选。"""
+    popup = _inventory_popup(tree)
+    viewport = next((n.get("screen") for n, on in _walk_active(popup)
+                     if on and n["name"] == "ScrollerV"), None)
+    for row, active in _walk_active(popup):
+        if not active or row["name"] != "CellView(Clone)":
+            continue
+        for card in row.get("children", []):
+            names = _card_names(card)
+            if len(names) != 1 or any(on and x["name"] == "Text_Hap" for x, on in _walk_active(card)):
+                continue
+            for n, on in _walk_active(card):
+                b, rect = n.get("button", {}), n.get("screen")
+                if not (on and rect and b.get("interactable") and b["path"].endswith("/Waiting/Button")):
+                    continue
+                x, y = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
+                if (0 < x < VIEW_W and 0 < y < VIEW_H and
+                        (not viewport or viewport[0] < x < viewport[2] and viewport[1] < y < viewport[3])):
+                    yield names[0], _code_level(card), (x, y, names[0], b["path"])
+
+
+def _select_replacement(device, led, tree, page, color, log):
+    """遍历已持有的颜色页签，选择对当前配置影响最小的可见增益。"""
+    name, old, first, _ = page
+    colors = tuple(_CODE_SKILL_COLORS)
+    levels, counts, candidates = {}, {}, []
+
+    def switch(t, tab):
+        current = _replacement_page(t)
+        if not current or current[0] != name:
+            raise AbyssStop("替换页发生变化，未切换页签")
+        if current[2] != tab:
+            path = _button(t, _CODE_LIST + f"CodeList/Right/Tab/Tab{tab}/Button_Tab")
+            if not path:
+                raise AbyssStop("替换页签不可用")
+            device.click_by_path(path)
+
+        def ready(fresh):
+            state = _replacement_page(fresh)
+            if state and state[0] == name and state[2] == tab:
+                return state
+
+        return _ready_tree(device, ready, "替换列表加载", timeout=6, quiet=.4)
+
+    for tab in [first] + [i for i in range(1, 5) if i != first]:
+        tree = switch(tree, tab)
+        _, items = _inventory_tab(tree)
+        source = colors[tab - 1]
+        levels.update(items)
+        counts[source] = sum(items.values())
+        for held, diamonds, _ in _replacement_cards(tree):
+            if held not in items or held == name:
+                continue
+            # 优先保留已升级的代码，同级尽量不减少目标色，最后沿用默认选中项。
+            loss = max(0, min(items[held], led.quota.get(source, 0) - counts[source]
+                              + items[held] - int(source == color)))
+            candidates.append(((diamonds, loss, source != color, held != old), tab, held))
+        if len(levels) >= led.slots:
+            break
+    if not candidates or name in levels:
+        raise AbyssStop("没有可安全替换的普通代码")
+    _, tab, old = min(candidates, key=lambda c: c[0])
+    if _replacement_page(tree)[2] != tab:
+        tree = switch(tree, tab)
+    if _replacement_page(tree)[1] != old:
+        target = next((target for held, _, target in _replacement_cards(tree) if held == old), None)
+        if not target:
+            raise AbyssStop("待替换代码已不可见")
+        _click_choice(device, target, log)
+
+    def selected(t):
+        state = _replacement_page(t)
+        if state and state[:3] == (name, old, tab):
+            return _button(t, _REPLACE_BUTTON)
+
+    tree = _ready_tree(device, selected, "替换前后代码一致", timeout=6)
+    device.click_by_path(selected(tree))
+    return tab, old, levels, counts
+
+
+def _confirm_replacement(device, tab, old, name):
+    def confirmation(t):
+        state = _replacement_page(t, True)
+        if state and state[:3] == (name, old, tab) and _card_names(_front_popups(t)[-1]) == (old, name):
+            return _button(t, _REPLACE_OK)
+
+    tree = _ready_tree(device, confirmation, "核对替换确认页", timeout=6)
+    device.click_by_path(confirmation(tree))
+
+    def replaced(t):
+        popups = _front_popups(t)
+        layer = _result_layer(popups)
+        if layer and layer[0] == _REPLACED and _card_names(popups[-1]) == (old, name):
+            return layer[1]
+
+    return _ready_tree(device, replaced, "核对替换结果", timeout=12)
+
+
+def _replacement_color(result):
+    # 结果页的第二个系統为新码，中文客户端也可能显示日文计量条说明。
+    summary = next((_caption(n.get("text")) for n, on in _walk_active(_front_popups(result)[-1])
+                    if on and n["name"] == "Text2"), "")
+    matches = [(summary.rfind(prefix), key) for key, prefixes in _CODE_SKILL_COLORS.items()
+               for prefix in prefixes if prefix in summary]
+    return max(matches)[1] if matches else None
+
+
+def _replace_debuff(device, led, tree, log, expected=None):
+    """强制负面码满格时才替换。重新接手可从列表或专用二次确认页开始。"""
+    if AbyssMode.for_ledger(led) is not AbyssMode.REFRESH:
+        raise AbyssStop("旧版不自动替换代码")
+    popups = _front_popups(tree)
+    confirming = bool(popups and popups[-1]["name"] == _REPLACE_CONFIRM)
+    tree = _ready_tree(device, lambda t: _replacement_page(t, confirming), "核对满码替换页", timeout=6)
+    page = _replacement_page(tree, confirming)
+    name, old, first, _ = page
+    if expected and name != expected["name"]:
+        raise AbyssStop("替换页负面代码与选取不符，未点击")
+    if not _sync_slots(_inventory_popup(tree), led) or led.slots != led.carry_cap:
+        raise AbyssStop("未确认持码已满，未替换")
+    after = next(n for n, on in _walk_active(_replacement_layout(tree))
+                 if on and n["name"] == "ReplaceDetail_After")
+    color = expected["color"] if expected else CODE_COLORS.get(name)
+    if not color:
+        icon = next((n.get("screen") for n, on in _walk_active(after)
+                     if on and n["name"] == "Sprite_AbyssSkill2"), None)
+        if icon and not confirming:
+            try:
+                color = CodeVision().icon_color(device.screenshot(), icon)
+            except Exception:
+                log("  [侵蚀] 替换页图标定色失败，回图后校准")
+    desc = next((x["text"] for area, on in _walk_active(after) if on and area["name"] == "TextArea"
+                 for x, visible in _walk_active(area) if visible and x["name"] == "Text" and x.get("text")), "")
+    if not confirming:
+        tab, old, levels, counts = _select_replacement(device, led, tree, page, color, log)
+    else:
+        levels, counts = {}, {}
+        tab = first
+        if not old or old not in {held for held, _, _ in _replacement_cards(tree)}:
+            raise AbyssStop("确认页无法核实原增益，未替换")
+
+    result = _confirm_replacement(device, tab, old, name)
+    color = _replacement_color(result) or color
+    if len(levels) == led.slots:
+        led.levels, led.buffs = levels, counts
+    source = tuple(_CODE_SKILL_COLORS)[tab - 1]
+    removed = led.levels.pop(old, 1)
+    led.buffs[source] = max(0, led.buffs.get(source, 0) - removed)
+    led.slots -= 1
+    led.grant(name, color or "unknown")
+    led.grant_ack_pending = None
+    publish("debuff", floor=led.floor, name=name, description=desc)
+    log(f"  [侵蚀] 持码已满，已用 {name} 替换 {old}，持码 {led.slots}/{led.carry_cap}")
 
 
 def _inventory_tab(tree):
@@ -2439,7 +2656,7 @@ def prepare_run(device, mode: AbyssMode, start_floor, target, quota, carry_cap=N
         led.carry_cap = carry_cap
     # 从事件结果页接手时持码入口在弹窗下。先排空已知结果，再像普通地图一样读回持码。
     for _ in range(12):
-        if not _result_layer(_front_popups(tree)):
+        if not (_result_layer(_front_popups(tree)) or _replacement_layout(tree)):
             break
         _result_step(device, led, None, log=log, tree=tree)
         tree = _wait_map_stable(device, led=led, log=log)
