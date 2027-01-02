@@ -26,7 +26,7 @@ TASKS = (
     Task("adventure_intercept", "迎击战", "普通委托实战一场，其余优先扫荡", intercept.run),
     Task("expedition", "探索队", "浏览全部任务，三份奖励优先，可跳过就跳过", expedition.run),
     Task("daily_pack", "每日免费礼包", "核对商品名与 DMM 0 点后领取", shop.run),
-    Task("tavern", "酒馆营业", "只打免费一局，全体 5% 牌优先，凑九间 Great", tavern.run),
+    Task("tavern", "酒馆营业", "首局优先全体 5% 牌，活动第二局免费跳过", tavern.run),
     Task("claim_missions", "任务奖励", "最后一键领取，直到没有可领奖励", rewards.missions),
 )
 ALIASES = {"claim_gifts_new": "claim_gifts"}

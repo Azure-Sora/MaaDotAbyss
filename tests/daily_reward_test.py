@@ -217,7 +217,7 @@ class DailyRewardTests(unittest.TestCase):
         put(result.ui, "UIRoot/UIGroup/LeftContents/ClearStatus/Status/Clear")
         put(result.ui, combat.NEXT, enabled=True)
         ctx = context(first, changed, result)
-        self.assertTrue(combat.fight(ctx))
+        self.assertTrue(combat.fight(ctx, "forces"))
         self.assertEqual([p.split("/")[-1] for p in ctx.device.actions],
                          ["FullScreenCloseButton", "FullScreenCloseButton", "Button_Next"])
 

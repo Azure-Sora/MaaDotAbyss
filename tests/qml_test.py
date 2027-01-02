@@ -559,7 +559,7 @@ class WindowTest(unittest.TestCase):
         self.assertFalse(self.item("delete-strategy-submit").isEnabled())
         self.key(Qt.Key_Escape)
         prefs = Preferences(self.root)
-        self.assertEqual(prefs.strategy_uses(key), ["迎击战", "刷新版深渊", "旧版深渊"])
+        self.assertEqual(prefs.strategy_uses(key), ["日常战斗", "刷新版深渊", "旧版深渊"])
         self.assertEqual(prefs.plans[key].label, "刚力与虚空")
         self.assertEqual(prefs.plans[key], self.prefs.plans[key])
         self.factory.assert_not_called()

@@ -151,7 +151,7 @@ class DailyTests(unittest.TestCase):
         put(result.ui, "UIRoot/UIGroup/LeftContents/ClearStatus/Status/Clear")
         put(result.ui, combat.NEXT, enabled=True)
         ctx = context(reward(scene="ExploreResult"), offer("ExploreResult"), result)
-        self.assertTrue(combat.fight(ctx))
+        self.assertTrue(combat.fight(ctx, "forces"))
         self.assertEqual(ctx.device.actions, ["/test/FullScreenCloseButton",
                                               "/test/Anim/ButtonSet/Button_Close",
                                               "/test/" + combat.NEXT])
@@ -328,7 +328,7 @@ class DailyTests(unittest.TestCase):
             with patch.object(forces, "fight", return_value=False) as fight:
                 _, won, lost, swept = forces.finish_country(ctx, first, "List_Country_A")
             self.assertEqual((won, lost, swept), (0, 1, left))
-            fight.assert_called_once()
+            fight.assert_called_once_with(ctx, "forces")
             self.assertFalse(any("Retry" in a for a in ctx.device.actions))
 
     def test_cleared_force_only_sweeps(self):
@@ -383,14 +383,32 @@ class DailyTests(unittest.TestCase):
             combat.collect_skip(ctx, s, 0)
         self.assertFalse(ctx.device.actions)
 
-    def test_intercept_uses_shared_controller_and_selected_strategy(self):
-        for strategy in BattleStrategy:
-            ctx = context()
-            ctx.strategy = strategy
-            with patch.object(intercept, "play_battle", return_value=6) as play:
-                self.assertEqual(intercept.battle(ctx), 6)
-            self.assertEqual(play.call_args.args[1](), strategy)
-            self.assertEqual(play.call_args.kwargs["result_scene"], "DisasterResult")
+    def test_daily_battles_share_strategy_and_stop_check(self):
+        for room in ("intercept", "forces", "expedition"):
+            for strategy in BattleStrategy:
+                ctx = context()
+                ctx.strategy = strategy
+                ctx.stop_event = Event()
+                with patch.object(combat, "play_battle", return_value=6) as play:
+                    self.assertEqual(combat.battle(ctx, room), 6)
+                source = play.call_args.args[1]
+                self.assertIs(source(), strategy)
+                self.assertEqual(play.call_args.kwargs["room"], room)
+                result = "DisasterResult" if room == "intercept" else "ExploreResult"
+                self.assertEqual(play.call_args.kwargs["result_scene"], result)
+                ctx.stop_event.set()
+                with self.assertRaises(ui.Stopped):
+                    source()
+
+    def test_explore_battle_passes_task_to_controller_and_settles(self):
+        for room in ("forces", "expedition"):
+            result = screen("ExploreResult")
+            put(result.ui, "UIRoot/UIGroup/LeftContents/ClearStatus/Status/Clear")
+            put(result.ui, combat.NEXT, enabled=True)
+            ctx = context(screen("ExplorationBattle"), result)
+            with patch.object(combat, "battle", side_effect=lambda c, r: c.device.actions.append(r)):
+                self.assertTrue(combat.fight(ctx, room))
+            self.assertEqual(ctx.device.actions, [room, "/test/" + combat.NEXT])
 
     def test_tavern_saves_conversions_and_then_prioritizes_all_great(self):
         p = tavern.Preview
@@ -423,6 +441,113 @@ class DailyTests(unittest.TestCase):
         self.assertEqual(plan.board, (0,)*9)
         plan.board = (1,)*9
         self.assertEqual(plan.preview(s, True).great, 9)
+
+    def campaign(self, left, modal=""):
+        s = screen("Tavern", modal)
+        root = put(s.ui, tavern.BUTTONS)
+        put(root, "Badge_Mark")
+        button = put(s.ui, tavern.BUTTONS + "/Campaign", enabled=True)
+        layout = put(button, "RootUI/Parts/Label/Layout")
+        put(layout, "Value", str(left))
+        put(layout, "ValueDeno", "2")
+        return s
+
+    def tavern_result(self):
+        s = screen("Tavern")
+        put(s.ui, tavern.FINISH, enabled=True)
+        score = put(s.ui, "RootUI/UIGroup/Mode_Result/RightContents/Score")
+        put(score, "List_Satisfaction/Value", "24231")
+        put(score, "List_Combo/Great/Value", "3")
+        return s
+
+    def skip_frames(self):
+        option = self.campaign(1, "Popup_Confirm_Button3")
+        put(option.popup, "Box/Contents/Text", "営業回数UPキャンペーン開催中！\nあと1回営業できます。")
+        put(option.popup, tavern.SKIP, "スキップ", enabled=True)
+        put(option.popup, "Popup_ButtonSet3/Button_Confirm", "再営業", enabled=True)
+        confirm = self.campaign(1, "Popup_Confirm_TavernSkip")
+        put(confirm.popup, tavern.ACCEPT, "跳过", enabled=True)
+        box = put(confirm.popup, "Box/Contents")
+        put(box, "Text", "営業をスキップします。")
+        put(box, "TextWarning3/TextWarning", "用完活动提供的全部跳过次数后，将恢复普通跳过方式")
+        slider = put(box, "SliderValueMaxMin")
+        put(slider, "Title/Box/Text", "営業回数UPキャンペーン開催中！")
+        layout = put(slider, "SliderValue/Volume/Set/Layout")
+        put(layout, "Value", "1")
+        put(layout, "ValueDeno", "1")
+        closed = screen("Tavern")
+        put(closed.ui, tavern.BUTTONS + "/Closed", "恢复营业", enabled=True)
+        return [self.campaign(1), option, confirm, self.tavern_result(), closed]
+
+    def test_tavern_skip_resumes_without_retry_or_ticket(self):
+        frames = [self.tavern_result(), *self.skip_frames()]
+        actions = [tavern.FINISH, tavern.BUTTONS + "/Campaign", tavern.SKIP, tavern.ACCEPT, tavern.FINISH]
+        for index in range(4):
+            ctx = context(*frames[index:])
+            summary = tavern.run(ctx)
+            self.assertIn("活动跳过", summary)
+            self.assertEqual(summary.count("24231"), 2 if index == 0 else 1)
+            self.assertEqual(ctx.device.actions, ["/test/" + a for a in actions[index:]])
+
+    def test_tavern_japanese_skip_does_not_repeat_when_count_stalls(self):
+        frames = self.skip_frames()
+        put(frames[2].popup, "Box/Contents/TextWarning3/TextWarning",
+            "キャンペーン分のスキップ回数を全て消費すると通常のスキップになります")
+        put(frames[2].popup, tavern.ACCEPT, "スキップ", enabled=True)
+        frames[-1] = self.campaign(1)
+        ctx = context(*frames)
+        with self.assertRaisesRegex(ui.DailyError, "确认免费营业已完成"):
+            tavern.run(ctx)
+        self.assertEqual(ctx.device.actions.count("/test/" + tavern.ACCEPT), 1)
+        self.assertEqual(ctx.steps, 4)
+
+    def test_tavern_rejects_ambiguous_campaign_or_wrong_option(self):
+        frames = self.skip_frames()
+        put(frames[1].popup, tavern.SKIP, "再営業", enabled=True)
+        ctx = context(*frames)
+        with self.assertRaisesRegex(ui.DailyError, "活动剩余"):
+            tavern.run(ctx)
+        self.assertEqual(ctx.steps, 1)
+        for left in ("", "3", "-1"):
+            ctx = context(self.campaign(left))
+            with self.assertRaises(ui.DailyError):
+                tavern.run(ctx)
+            self.assertEqual(ctx.steps, 0)
+
+    def test_tavern_refuses_paid_or_ambiguous_skip(self):
+        for key, value in [("Text", "将消耗追加营业许可证跳过营业。"),
+                           ("SliderValueMaxMin/Title/Box/Text", ""),
+                           ("TextWarning3/TextWarning", ""),
+                           ("SliderValueMaxMin/SliderValue/Volume/Set/Layout/Value", "2")]:
+            frames = self.skip_frames()
+            put(frames[2].popup, "Box/Contents/" + key, value)
+            ctx = context(*frames)
+            with self.assertRaisesRegex(ui.DailyError, "免费跳过"):
+                tavern.run(ctx)
+            self.assertEqual(ctx.steps, 2)
+
+    def test_tavern_first_game_uses_normal_or_campaign_entry_once(self):
+        for campaign in (False, True):
+            s = self.campaign(2) if campaign else screen("Tavern")
+            if not campaign:
+                put(s.ui, tavern.BUTTONS + "/Badge_Mark")
+                put(s.ui, tavern.BUTTONS + "/Start", enabled=True)
+            for i in range(9):
+                put(s.ui, tavern.TOP + f"/Room/{i}/TavernCast/Button/RootUI/Set/Anim/Top/Gauge_BondLv/Value", "20")
+            prompt = screen("Tavern", "Popup_Confirm_Button2")
+            put(prompt.popup, "Box/Contents/Text", "本日の営業を開始しますか？")
+            put(prompt.popup, tavern.ACCEPT, enabled=True)
+            turn = screen("Tavern")
+            put(turn.ui, tavern.TOP + "/Game/Turn/Value", "1")
+            put(turn.ui, tavern.TOP + "/Game/Turn/ValueDeno", "5")
+            rest = self.skip_frames()
+            ctx = context(s, prompt, turn, *(rest if campaign else rest[-1:]))
+            with patch.object(tavern, "ready", side_effect=lambda v: tavern.turn(v) == 1), patch.object(
+                    tavern, "play", return_value=self.tavern_result()) as play:
+                summary = tavern.run(ctx)
+            play.assert_called_once()
+            self.assertIn("2 局" if campaign else "1 局", summary)
+            self.assertEqual(ctx.steps, 7 if campaign else 3)
 
     def test_tavern_never_reopens_with_tickets(self):
         s = screen("Tavern")

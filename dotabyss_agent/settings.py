@@ -141,7 +141,7 @@ class Preferences:
             raise ValueError("已有同名策略，请换个名字")
 
     def strategy_uses(self, key):
-        result = ["迎击战"] if self.daily["strategy"] == key else []
+        result = ["日常战斗"] if self.daily["strategy"] == key else []
         return result + [m.label for m in AbyssMode if self.abyss[m.value]["battle_strategy"] == key]
 
     def _write_plans(self, plans):

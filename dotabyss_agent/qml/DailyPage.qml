@@ -159,13 +159,13 @@ TaskPage {
                     anchors.rightMargin: dailyPage.pad
                     spacing: 8
                     Relic { name: "collapse"; size: 24 }
-                    LabelText { text: "迎击战策略"; font.pixelSize: 13; Layout.fillWidth: true }
+                    LabelText { text: "日常战斗策略"; font.pixelSize: 13; Layout.fillWidth: true }
                     StrategyPicker {
                         objectName: "daily-strategy"
                         implicitWidth: dailyPage.shell.narrow ? 113 : 125
                         implicitHeight: 33
                         enabled: !dailyPage.live
-                        Accessible.name: "迎击战战斗策略"
+                        Accessible.name: "日常战斗策略"
                         app: dailyPage.app
                         selected: dailyPage.live ? dailyPage.run.strategy : dailyPage.cfg.strategy
                         onChosen: function(key) { dailyPage.app.save("daily", {strategy: key}) }

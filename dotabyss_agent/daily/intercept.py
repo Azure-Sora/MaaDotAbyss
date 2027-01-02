@@ -1,7 +1,6 @@
 """迎击战。只处理三个常规委托，保留特别委托。"""
-from ..abyss_battle import play_battle
 from ..battle_plans import Plan
-from .combat import NEXT, SKIP_CONFIRM, SKIP_REWARDS, close_skip_reward, outcome, pending_skip, ready_next
+from .combat import NEXT, SKIP_CONFIRM, SKIP_REWARDS, battle, close_skip_reward, outcome, pending_skip, ready_next
 from .navigation import adventure
 from .ui import DailyError, Session, enabled, find, text, texts
 
@@ -21,18 +20,6 @@ def open_today(ctx: Session):
     elif s.popup:
         raise DailyError(f"请先关闭当前弹窗 {s.describe()}")
     return ctx.wait(list_ready, "迎击战委托", stable=.35)
-
-
-def battle(ctx):
-    def strategy():
-        ctx.check()
-        return ctx.strategy
-
-    ctx.log(f"迎击战 · {ctx.strategy.label}")
-    casts = play_battle(ctx.device, strategy, result_scene="DisasterResult", log=ctx.log)
-    kind = "连锁" if isinstance(ctx.strategy, Plan) else "崩坏"
-    ctx.log(f"迎击战结束，确认释放{kind} {casts} 次")
-    return casts
 
 
 def card(s, number):
@@ -92,7 +79,7 @@ def sortie(ctx, s):
             (f"{name}に出撃します。", f"将出战{name}。", f"将出击{name}。")):
         raise DailyError(f"迎击确认内容与目标不符，已停下 {message}")
     ctx.click(s, CONFIRM, "确认迎击")
-    return battle(ctx)
+    return battle(ctx, "intercept")
 
 
 def skip(ctx, s, number):

@@ -1,7 +1,8 @@
 """日常实战与结算。复用深渊的战斗控制器，不启动深渊专用的留盾和复活。"""
 import time
 
-from ..abyss_battle import BattleStrategy, play_battle
+from ..abyss_battle import play_battle
+from ..battle_plans import SCOPES, Plan
 from .ui import DailyError, Session, center, children, count, find, path, reward_ready, text, texts
 
 NEXT = "RightContents/ButtonSet/Layout/Button_Next"
@@ -25,16 +26,26 @@ def result_ready(s):
     return s.scene == "ExploreResult" and not s.popup and outcome(s) and ready_next(s)
 
 
-def fight(ctx: Session):
-    """普通战斗，读游戏给出的胜负标志。结算后由调用者验证次数、回到的页面。"""
-    def auto():
+def battle(ctx: Session, room: str):
+    def strategy():
         ctx.check()
-        return BattleStrategy.AUTO
+        return ctx.strategy
+
+    result = "DisasterResult" if room == "intercept" else "ExploreResult"
+    ctx.log(f"{SCOPES[room]} · {ctx.strategy.label}")
+    casts = play_battle(ctx.device, strategy, result_scene=result, room=room, log=ctx.log)
+    kind = "连锁" if isinstance(ctx.strategy, Plan) else "崩坏"
+    ctx.log(f"{SCOPES[room]}结束，确认释放{kind} {casts} 次")
+    return casts
+
+
+def fight(ctx: Session, room: str):
+    """普通战斗，读游戏给出的胜负标志。结算后由调用者验证次数、回到的页面。"""
 
     s = ctx.wait(lambda v: v.scene in ("ExplorationBattle", "ExploreResult"),
                  "战斗开始", timeout=42)
     if s.scene == "ExplorationBattle":
-        play_battle(ctx.device, auto, result_scene="ExploreResult", log=ctx.log)
+        battle(ctx, room)
     s = ctx.wait(lambda v: result_ready(v) or (v.scene == "ExploreResult"
                  and v.modal == "Popup_ClearRewards"),
                  "战斗结算", timeout=36, stable=.25)

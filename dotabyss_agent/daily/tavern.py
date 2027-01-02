@@ -1,12 +1,17 @@
-"""酒馆。只开本日第一局，按游戏提供的预览分值和服务组合选牌，沿用现有阵容。"""
+"""酒馆。仅使用本日免费次数，按游戏提供的预览分值和服务组合选牌，沿用现有阵容。"""
 import time
 from dataclasses import dataclass, field
 
 from . import navigation
-from .ui import DailyError, children, enabled, find, named, text
+from .ui import DailyError, children, enabled, find, named, text, texts
 
 TOP = "RootUI/UIGroup/Top"
 START = "Button_GameStart/Start"
+BUTTONS = TOP + "/ButtonSet/Button_GameStart"
+CAMPAIGN = "Button_GameStart/Campaign"
+SKIP = "Popup_ButtonSet3/Button_A"
+ACCEPT = "Popup_ButtonSet2/Button_Confirm"
+CAMPAIGN_TITLE = ("営業回数UPキャンペーン開催中！", "营业次数UP活动举办中！")
 NEXT = "Game/SelectCardArea/Frame/ButtonNext/Button_TurnEnd"
 CONFIRM = "Game/SelectCardArea/Frame/ButtonTurnEndSet/Button_Confirm"
 CARDS = ("CurrentCardLeft", "CurrentCardCenter", "CurrentCardRight")
@@ -166,8 +171,29 @@ def play_turn(ctx, s, plan):
 FINISH = "Mode_Result/RightContents/ButtonSet/Layout/Button_Next"
 
 
-def closed(s):
-    return s.scene == "Tavern" and not s.popup and find(s.ui, TOP + "/ButtonSet/Button_GameStart/Closed")
+def remaining(s):
+    """只认普通首局和活动的两次免费营业。恢复营业按钮上的数字是许可证库存。"""
+    if s.scene != "Tavern":
+        return None
+    buttons = find(s.ui, BUTTONS)
+    if find(buttons, "Closed"):
+        return 0
+    campaign = find(buttons, "Campaign")
+    if not campaign:
+        return 1 if enabled(find(buttons, "Start")) else None
+    layout = find(campaign, "RootUI/Parts/Label/Layout")
+    left = text(find(layout, "Value"))
+    if text(find(layout, "ValueDeno")) == "2" and left in ("0", "1", "2"):
+        return int(left)
+    return None
+
+
+def second(s):
+    return remaining(s) == 1 and find(s.ui, BUTTONS + "/Campaign")
+
+
+def entrance(s):
+    return not s.popup and remaining(s) is not None
 
 
 def result(s):
@@ -184,25 +210,78 @@ def finish(ctx, s):
                 children(find(score, "List_Evaluation/Set_Evaluation")))
     if not total.isdecimal() or not great.isdecimal():
         raise DailyError("未读到酒馆成绩")
-    ctx.click(s, FINISH, "结束本日营业")
-    ctx.wait(closed, "确认本日已营业", stable=.35)
-    return f"本日营业完成，满意度 {total}，{stars} 星，Great {great} 间"
+    ctx.click(s, FINISH, "收取营业结算")
+    return f"满意度 {total}，{stars} 星，Great {great} 间"
+
+
+def confirm_skip(ctx, s):
+    contents = find(s.popup, "Box/Contents")
+    slider = find(contents, "SliderValueMaxMin")
+    layout = find(slider, "SliderValue/Volume/Set/Layout")
+    # 普通跳过也使用同名弹窗，但会消耗追加营业许可证。
+    if (s.scene != "Tavern" or s.modal != "Popup_Confirm_TavernSkip"
+            or text(find(contents, "Text")) not in ("営業をスキップします。", "将跳过营业。")
+            or text(find(slider, "Title/Box/Text")) not in CAMPAIGN_TITLE
+            or text(find(contents, "TextWarning3/TextWarning")) not in (
+                "キャンペーン分のスキップ回数を全て消費すると通常のスキップになります",
+                "用完活动提供的全部跳过次数后，将恢复普通跳过方式")
+            or any(text(find(layout, key)) != "1" for key in ("Value", "ValueDeno"))):
+        raise DailyError("未确认酒馆活动免费跳过 1 次，已停下")
+    ctx.click(s, ACCEPT, "沿用上次营业成绩，免费跳过 1 次")
+
+
+def wait_result(ctx):
+    return ctx.wait(lambda v: result(v) and text(find(result(v), "List_Satisfaction/Value")),
+                    "营业结算", timeout=35, stable=1)
+
+
+def skip(ctx, s):
+    if not second(s) or not named(find(s.ui, BUTTONS), "Badge_Mark"):
+        raise DailyError("未确认第二次免费营业，已停下")
+    if not s.popup:
+        ctx.click(s, CAMPAIGN, "查看第二次营业选项")
+        s = ctx.wait(lambda v: v.popup, "活动营业选项", stable=.25)
+    if s.modal == "Popup_Confirm_Button3":
+        message = text(find(s.popup, "Box/Contents/Text")).replace("\n", "")
+        if (s.scene != "Tavern" or message not in (
+                "営業回数UPキャンペーン開催中！あと1回営業できます。",
+                "营业次数UP活动举办中！还可营业1次。")
+                or texts(s.btn(SKIP)) not in (["スキップ"], ["跳过"])):
+            raise DailyError("未确认酒馆活动剩余 1 次，已停下")
+        ctx.click(s, SKIP, "查看活动免费跳过")
+        s = ctx.wait(lambda v: v.modal == "Popup_Confirm_TavernSkip" and v.btn(ACCEPT),
+                     "活动跳过确认", stable=.25)
+    confirm_skip(ctx, s)
+    return wait_result(ctx)
 
 
 def start(ctx, s):
-    if not named(find(s.ui, TOP + "/ButtonSet/Button_GameStart"), "Badge_Mark"):
+    if not remaining(s) or not named(find(s.ui, BUTTONS), "Badge_Mark"):
         raise DailyError("未找到本日免费营业标志")
     if len(rooms(s)) != 9 or not all(find(b, "RootUI/Set/Anim/Top/Gauge_BondLv/Value")
                                       for b in rooms(s)):
         raise DailyError("酒馆需要先在游戏内配置九个房间，已保留原阵容")
-    ctx.click(s, START, "以原阵容查看营业确认")
+    ctx.click(s, s.btn(CAMPAIGN) or s.btn(START), "以原阵容查看营业确认")
     s = ctx.wait(lambda v: v.popup, "本日营业确认", stable=.25)
     message = text(find(s.popup, "Box/Contents/Text"))
     if (s.modal != "Popup_Confirm_Button2" or s.scene != "Tavern" or
             message not in ("本日の営業を開始しますか？", "是否开始今日营业？")):
         raise DailyError(f"并非本日营业确认，未继续 {s.describe()}")
-    ctx.click(s, "Popup_ButtonSet2/Button_Confirm", "开始本日营业")
+    ctx.click(s, ACCEPT, "开始本日营业")
     return ctx.wait(lambda v: turn(v) == 1 and ready(v), "第一回合发牌", stable=.75)
+
+
+def play(ctx, s):
+    plan = Plan()
+    while not result(s):
+        number = turn(s)
+        play_turn(ctx, s, plan)
+        if number == 5:
+            s = wait_result(ctx)
+        else:
+            s = ctx.wait(lambda v: turn(v) == number + 1 and ready(v),
+                         f"第 {number + 1} 回合发牌", stable=.75)
+    return s
 
 
 def run(ctx):
@@ -210,20 +289,28 @@ def run(ctx):
     if s.scene != "Tavern":
         s = navigation.home(ctx)
         ctx.click(s, s.btn("Tavern/R18/Button_Tavern_R18") or s.btn("Button_Tavern"), "进入酒馆")
-    s = ctx.wait(lambda v: v.scene == "Tavern" and not v.popup and
-                 (closed(v) or v.btn(START) or ready(v) or result(v)), "营业状态", stable=.6)
-    if closed(s):
+
+    def resumable(v):
+        return v.modal in ("Popup_Confirm_Button3", "Popup_Confirm_TavernSkip") and second(v)
+
+    s = ctx.wait(lambda v: entrance(v) or resumable(v) or ready(v) or result(v),
+                 "营业状态", stable=.6)
+    if remaining(s) == 0:
         return "今日已营业，跳过恢复营业"
-    if s.btn(START):
-        s = start(ctx, s)
-    plan = Plan()
-    while not result(s):
-        number = turn(s)
-        play_turn(ctx, s, plan)
-        if number == 5:
-            s = ctx.wait(lambda v: result(v) and text(find(result(v), "List_Satisfaction/Value")),
-                         "营业结算", timeout=35, stable=1)
-        else:
-            s = ctx.wait(lambda v: turn(v) == number + 1 and ready(v),
-                         f"第 {number + 1} 回合发牌", stable=.75)
-    return finish(ctx, s)
+
+    scores = []
+    if not second(s):
+        # 平日仅打一次。接续中断的牌局或结算时，以返回入口后的免费次数为准。
+        before = remaining(s)
+        if before:
+            s = start(ctx, s)
+        scores.append(finish(ctx, play(ctx, s)))
+        s = ctx.wait(entrance, "确认营业剩余次数", stable=.6)
+        left = remaining(s)
+        if (before is not None and left != before - 1) or (left and not second(s)):
+            raise DailyError(f"酒馆免费次数未按预期减少 {before} → {left}，已停止")
+
+    if second(s):
+        scores.append("活动跳过 · " + finish(ctx, skip(ctx, s)))
+        ctx.wait(lambda v: entrance(v) and remaining(v) == 0, "确认免费营业已完成", stable=.6)
+    return f"本日营业完成 {len(scores)} 局，" + "；".join(scores)

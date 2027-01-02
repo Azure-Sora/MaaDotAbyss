@@ -84,7 +84,7 @@ def sortie(ctx, s, card):
     if (before, after) != (str(card.left), str(card.left - 1)):
         raise DailyError(f"出击次数异常 {before} → {after}")
     ctx.click(s, CONFIRM, f"确认出击 {before} → {after}")
-    return fight(ctx)
+    return fight(ctx, "forces")
 
 
 def amounts(s):

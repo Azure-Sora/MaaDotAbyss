@@ -12,6 +12,7 @@ from abyss_refresh_test import frame, node
 from dotabyss_agent import abyss_battle as battle, telemetry
 from dotabyss_agent.battle_plans import (CRYSTALS, MAX_CONDITIONS, Condition, Plan, PlanState,
                                         Rule, Situation, SlotState)
+from dotabyss_agent.daily import combat, ui
 from dotabyss_agent.engine import Busy, RunEngine
 from dotabyss_agent.settings import Preferences, write_json
 from dotabyss_agent.strategy_editor import editor_specs, simulate
@@ -268,6 +269,18 @@ class ControllerTests(unittest.TestCase):
         self.bot = battle.BattleController()
         self.assertEqual(self.act(plan), [BACK])
 
+    def test_daily_custom_rules_use_their_own_task_scope(self):
+        for room in ("forces", "expedition"):
+            plan = replace(SAMPLE, priority=(Rule("back", scope="intercept"), Rule("front", scope=room)),
+                           rotation=())
+            dev = BattleDevice(fight(auto=True), fight(front_cost=2), fight(front_cost=2, preview="【剛力】"),
+                               frame(scene="ExploreResult"))
+            ctx = ui.Session(dev, self.messages.append, strategy=plan)
+            with patch.object(battle, "time") as clock:
+                clock.monotonic.side_effect = itertools.count(0, .25)
+                self.assertEqual(combat.battle(ctx, room), 1)
+            self.assertEqual(dev.clicks, [SWITCH + "On", FRONT, CENTER])
+
     def test_intercept_lifecycle_and_counters(self):
         plan = replace(SAMPLE, priority=(Rule("front", groups=((Condition("cut", 3),),), scope="intercept"),),
                        rotation=())
@@ -359,7 +372,7 @@ class LibraryTests(unittest.TestCase):
         self.engine.save_plan(dict(plan.export(), name="轮换二"))
         restored = Preferences(self.root)
         self.assertEqual(restored.resolve_strategy(plan.value).label, "轮换二")
-        self.assertEqual(restored.strategy_uses(plan.value), ["迎击战", "刷新版深渊", "旧版深渊"])
+        self.assertEqual(restored.strategy_uses(plan.value), ["日常战斗", "刷新版深渊", "旧版深渊"])
         with self.assertRaises(ValueError):
             self.engine.delete_plan(plan.value)
         for key in ("refresh", "classic"):

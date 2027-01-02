@@ -101,7 +101,7 @@ def main():
     p_ctl.add_argument("--all", action="store_true")
     for p in (p_run, p_all, p_ctl):
         p.add_argument("--strategy", "--battle-strategy",
-                       help="迎击战策略可选 auto、collapse 或自定义名称，独立运行默认崩坏连打，ctl 默认沿用 GUI")
+                       help="日常战斗策略可选 auto、collapse 或自定义名称，独立运行默认崩坏连打，ctl 默认沿用 GUI")
     p_ctl.add_argument("--out", type=str, default="", help="screenshot 保存路径")
     p_ctl.add_argument("--tail", type=int, default=50, help="logs 尾部行数")
     p_ctl.add_argument("--days", type=int, default=None, help="usage 统计近 N 天（默认 30，0=全部）")

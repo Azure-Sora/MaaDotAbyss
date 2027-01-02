@@ -202,7 +202,7 @@ def run(ctx: Session):
             skipped += 1
         else:
             ctx.click(detail, "Popup_ButtonSet3/Button_Confirm", "未开放扫荡，首次出击")
-            if not fight(ctx):
+            if not fight(ctx, "expedition"):
                 raise DailyError("探索挑战失败，停止重复出击")
             fought += 1
             s = ctx.wait(ready, "返回探索队", stable=.25)

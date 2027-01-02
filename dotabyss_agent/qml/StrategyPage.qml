@@ -256,7 +256,7 @@ ColumnLayout {
         }
         Repeater {
             model: [{key: "refresh", title: "刷新版深渊"}, {key: "classic", title: "旧版深渊"},
-                    {key: "daily", title: "迎击战"}]
+                    {key: "daily", title: "日常战斗"}]
             RowLayout {
                 id: mode
                 required property var modelData

@@ -18,7 +18,7 @@ class BattleStrategy(str, Enum):
 
 SLOTS = {"assist": "支援", "back": "后排", "front": "前排"}
 SCOPES = {"all": "全部战斗", "battle": "普通房", "boss": "Boss 房", "elite": "精英房",
-          "event": "事件战", "intercept": "迎击战"}
+          "event": "事件战", "intercept": "迎击战", "forces": "势力任务", "expedition": "探索队"}
 MAX_RULES = 24
 MAX_CONDITIONS = 24
 
